@@ -1,0 +1,14 @@
+# Follow `source` directives even when the path is dynamic, resolving relative
+# sources (e.g. helpers.sh) against each script's own directory.
+external-sources=true
+source-path=SCRIPTDIR
+
+# Intentional patterns in this project:
+#   SC2034 - workspace_dir/worktree_abilitate/template_dir are the uniform
+#            positional arguments every script receives from tsaheylu.tmux,
+#            even when a given script does not use all of them.
+#   SC2120 - the *_action helpers recurse into `main "$@"` for the
+#            "do something else?" prompt and are invoked without arguments.
+#   SC2154 - worktree_abilitate is a global set by the sourcing script before
+#            helpers.sh functions use it.
+disable=SC2034,SC2120,SC2154
