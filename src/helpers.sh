@@ -4,6 +4,7 @@
 get_tmux_option() {
 	local option=$1
 	local default_value=$2
+	local option_value
 	option_value=$(tmux show-option -gqv "$option")
 	if [ -z "$option_value" ]; then
 		echo "$default_value"
@@ -13,35 +14,32 @@ get_tmux_option() {
 }
 
 tmux_open_session() {
-    project_name=$1
-    project_path=$2
-    tmux has-session -t $project_name >/dev/null
-
-    if [ $? != 0 ]; then
-	    tmux new-session -d -s $project_name -c $project_path
+    local project_name=$1
+    local project_path=$2
+    if ! tmux has-session -t "$project_name" 2>/dev/null; then
+        tmux new-session -d -s "$project_name" -c "$project_path"
         window_name="main"
         (
-            cd $project_path || exit
-            [[ $worktree_abilitate == "true" ]] && window_name="wt1:`git branch --show-current`"
-	        tmux rename-window -t $project_name:1 $window_name
+            cd "$project_path" || exit
+            [[ $worktree_abilitate == "true" ]] && window_name="wt1:$(git branch --show-current)"
+            tmux rename-window -t "$project_name:1" "$window_name"
         )
     fi
 
-    tmux switch-client -t $project_name
+    tmux switch-client -t "$project_name"
 }
 
 select_project() {
-    workspace_dir=$1
-    absolute_projects=`command ls -d $workspace_dir/*/*/*`
-    projects="${absolute_projects//$workspace_dir\//}"
-    selected_project=`echo $projects | awk -v RS='[ ]' '{print $0}' | fzf` 
-    echo $selected_project
+    local workspace_dir=$1
+    # List the workspace/group/project paths relative to the bucket, one per
+    # line, so entries containing spaces survive the pipe into fzf.
+    ( cd "$workspace_dir" 2>/dev/null && command ls -d -- */*/* 2>/dev/null ) | fzf
 }
 
 is_project_exists() {
-    workspace=$1
-    group=$2
-    project=$3
+    local workspace=$1
+    local group=$2
+    local project=$3
     if [ -d "$workspace/$group/$project" ]; then
         echo true
     else
@@ -50,20 +48,17 @@ is_project_exists() {
 }
 
 select_template() {
-    template_dir=$1
-    absolute_projects=`command ls -d $template_dir/*`
-    templates="${absolute_projects//$template_dir\//}"
-    selected_template=`echo $templates | awk -v RS='[ ]' '{print $0}' | fzf` 
-    echo $selected_template
+    local template_dir=$1
+    ( cd "$template_dir" 2>/dev/null && command ls -d -- * 2>/dev/null ) | fzf
 }
 
 apply_template() {
-    absolute_template_path=$1
-    selected_template=`basename $absolute_template_path`
-    find "$absolute_template_path" -type f | while read -r file 
+    local absolute_template_path=$1
+    local selected_template
+    selected_template=$(basename "$absolute_template_path")
+    find "$absolute_template_path" -type f | while read -r file
     do
-        cat $file >> `basename $file`
+        cat "$file" >> "$(basename "$file")"
     done
-    echo $selected_template >> .template.tsaheylu
+    echo "$selected_template" >> .template.tsaheylu
 }
-
