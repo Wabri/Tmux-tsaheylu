@@ -218,26 +218,30 @@ remove_action() {
     read -p "Do you really want to remove $branch worktree? [y/N] " selected
     if [[ $selected == "y" ]]; then
         echo "---------------Worktree Remove-------------------"
-        git worktree remove $worktree_path 2>/dev/null
-        if [ $? -eq 0 ]; then
+        removed=false
+        if git worktree remove "$worktree_path" 2>/dev/null; then
             echo "[INFO] worktree for branch $branch removed"
+            removed=true
         else
             read -p "In order to remove $branch worktree a force deletion is necessary, are you sure to delete the worktree? [y/N] " selected
             if [[ $selected == "y" ]]; then
-                git worktree remove --force $worktree_path
-                if [ $? -eq 0 ]; then
+                if git worktree remove --force "$worktree_path"; then
                     echo "[INFO] worktree for branch $branch removed"
-                elif [[ condition ]]; then
+                    removed=true
+                else
                     echo "[Error] Something wrong appened"
                 fi
             fi
         fi
-        git branch -D $branch
-        worktree_name=$(basename $worktree_path)
-        session_name=$(tmux display-message -p '#S')
-        tmux has-session -t $session_name:$worktree_name
-        if [ $? == 0 ]; then
-            tmux kill-window -t $session_name:$worktree_name
+        # Only delete the branch and clean up the window if the worktree was
+        # actually removed, otherwise we would drop a branch still in use.
+        if [[ $removed == "true" ]]; then
+            git branch -D $branch
+            worktree_name=$(basename $worktree_path)
+            session_name=$(tmux display-message -p '#S')
+            if tmux has-session -t $session_name:$worktree_name 2>/dev/null; then
+                tmux kill-window -t $session_name:$worktree_name
+            fi
         fi
         echo "-------------------------------------------------"
     fi
