@@ -104,7 +104,11 @@ add_new_worktree() {
     local absolute_path
     absolute_path=$(pwd)
     new_worktree_path="${absolute_path/$(basename "$(pwd)")/}/wt$current_worktree_number"
-    git worktree add "$new_worktree_path" "$branch"
+    if ! git worktree add "$new_worktree_path" "$branch"; then
+        echo "[Error] The worktree for $branch could not be created"
+        read -rsn1 -p "Press any key to continue"
+        return 1
+    fi
     (
         cd "$new_worktree_path" || exit
         while IFS= read -r line; do
