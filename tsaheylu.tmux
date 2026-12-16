@@ -22,11 +22,15 @@ bind_cloning_project=$(get_tmux_option "@bind_cloning_project" "G")
 bind_worktree_management=$(get_tmux_option "@bind_worktree_management" "g")
 bind_new_project=$(get_tmux_option "@bind_new_project" "N")
 bind_template_selection=$(get_tmux_option "@bind_template_selection" "T")
+bind_claude_sessions=$(get_tmux_option "@bind_claude_sessions" "a")
 
 if [[ "$(tmux -V)" > "tmux 3.2" ]]; then
   command=(display-popup -E)
+  # Bigger popup for the session list and its live preview
+  claude_command=(display-popup -E -w 90% -h 85%)
 else
   command=(split-window)
+  claude_command=(split-window)
 fi
 
 tmux bind-key "$bind_open_project" "${command[@]}" "$CURRENT_DIR/src/open_project.sh $workspace_dir $worktree_abilitate $template_dir"
@@ -34,4 +38,4 @@ tmux bind-key "$bind_cloning_project" "${command[@]}" "$CURRENT_DIR/src/cloning_
 tmux bind-key "$bind_worktree_management" "${command[@]}" "$CURRENT_DIR/src/gitworktree_management.sh $workspace_dir $worktree_abilitate $template_dir"
 tmux bind-key "$bind_new_project" "${command[@]}" "$CURRENT_DIR/src/new_project.sh $workspace_dir $worktree_abilitate $template_dir"
 tmux bind-key "$bind_template_selection" "${command[@]}" "$CURRENT_DIR/src/apply-template.sh $workspace_dir $worktree_abilitate $template_dir"
-
+tmux bind-key "$bind_claude_sessions" "${claude_command[@]}" "$CURRENT_DIR/src/claude_sessions.sh $workspace_dir $worktree_abilitate $template_dir"

@@ -52,6 +52,18 @@ select_project() {
     ( cd "$workspace_dir" 2>/dev/null && command ls -d -- */*/* 2>/dev/null ) | fzf
 }
 
+# List the workspaces (first level) and their groups (second level) of the
+# workspaces bucket, sorted so each group follows its workspace.
+select_workspace_or_group() {
+    local workspace_dir=$1
+    (
+        cd "$workspace_dir" 2>/dev/null || exit
+        for dir in */ */*/; do
+            [ -d "$dir" ] && echo "${dir%/}"
+        done | LC_ALL=C sort
+    ) | fzf --prompt="Workspace or group> "
+}
+
 is_project_exists() {
     local workspace=$1
     local group=$2
@@ -99,4 +111,99 @@ project_session_name() {
     local selected_project=$1
     selected_project=${selected_project//:/_}
     echo "${selected_project//./_}"
+}
+
+# Window name for a directory: "wtN:<branch>" when it is a worktree and
+# worktrees are enabled, otherwise the given fallback name.
+worktree_window_name() {
+    local path=$1
+    local fallback=${2:-main}
+    local base
+    base=$(basename "$path")
+    if [[ $worktree_abilitate == "true" && $base =~ ^wt[0-9]+$ ]]; then
+        echo "$base:$(git -C "$path" branch --show-current 2>/dev/null)"
+    else
+        echo "$fallback"
+    fi
+}
+
+# Open a new window in a session and type a command in its shell, so the
+# window falls back to a shell when the command exits. Prints the pane id.
+tmux_new_window_with_command() {
+    local session_name=$1
+    local path=$2
+    local window_name=$3
+    local command=$4
+    local pane_id
+    pane_id=$(tmux new-window -P -F '#{pane_id}' -t "=$session_name:" -n "$window_name" -c "$path") || return 1
+    if [[ -n $command ]]; then
+        tmux send-keys -t "$pane_id" -l -- "$command"
+        tmux send-keys -t "$pane_id" Enter
+    fi
+    echo "$pane_id"
+}
+
+# Run a command in a project session (opened like tmux_open_session) and
+# switch to it. When the session is created by this call the command runs in
+# its first window, moved to path and renamed to window_name, instead of
+# leaving an empty shell window next to a new one. Prints the pane id.
+tmux_open_session_with_command() {
+    local session_name=$1
+    local session_root=$2
+    local path=$3
+    local window_name=$4
+    local command=$5
+    local pane_id
+    if tmux has-session -t "=$session_name" 2>/dev/null; then
+        tmux_open_session "$session_name" "$session_root"
+        pane_id=$(tmux_new_window_with_command "$session_name" "$path" "$window_name" "$command") || return 1
+    else
+        tmux_open_session "$session_name" "$session_root"
+        pane_id=$(tmux display-message -p -t "=$session_name:" '#{pane_id}') || return 1
+        # The shell has just been started: restart it in the right directory.
+        [[ $path != "$session_root" ]] && tmux respawn-pane -k -t "$pane_id" -c "$path"
+        tmux rename-window -t "$pane_id" "$window_name"
+        if [[ -n $command ]]; then
+            tmux send-keys -t "$pane_id" -l -- "$command"
+            tmux send-keys -t "$pane_id" Enter
+        fi
+    fi
+    tmux switch-client -t "$pane_id"
+    echo "$pane_id"
+}
+
+# Session for a directory, following the workspace layout: a project (or one
+# of its worktrees, or a directory inside them) belongs to the project
+# session, a workspace or group directory to its own session, anything else
+# to a session named after the directory. Prints two lines: the session name
+# and the directory used to create the session when it does not exist.
+session_for_path() {
+    local workspace_dir path relative physical
+    workspace_dir=$(normalize_dir "$1")
+    path=$(normalize_dir "$2")
+    relative=${path#"$workspace_dir"/}
+    # Paths may be recorded with symlinks resolved: also try the physical
+    # location of the workspaces bucket.
+    if [[ $relative == "$path" ]] && physical=$(cd "$workspace_dir" 2>/dev/null && pwd -P); then
+        relative=${path#"$physical"/}
+        [[ $relative != "$path" ]] && workspace_dir=$physical
+    fi
+    if [[ $relative == "$path" ]]; then
+        local name
+        name=$(basename "$path")
+        [[ $name == "/" ]] && name="root"
+        project_session_name "$name"
+        echo "$path"
+        return
+    fi
+    local parts
+    IFS=/ read -r -a parts <<<"$relative"
+    if ((${#parts[@]} >= 3)); then
+        local project="${parts[0]}/${parts[1]}/${parts[2]}"
+        project_session_name "$project"
+        project_path "$workspace_dir" "$project"
+    else
+        project_session_name "$relative"
+        echo "$path"
+    fi
 }
