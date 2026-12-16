@@ -13,6 +13,19 @@ get_tmux_option() {
 	fi
 }
 
+# Like get_tmux_option, but an option explicitly set to '' is returned as
+# empty instead of falling back to the default (e.g. to disable a feature).
+get_tmux_option_allow_empty() {
+    local option=$1
+    local default_value=$2
+    if [[ -n $(tmux show-option -gq "$option") ]]; then
+        tmux show-option -gqv "$option"
+    else
+        # printf: echo would take a default such as "-n" for its own option.
+        printf '%s\n' "$default_value"
+    fi
+}
+
 # Remove the trailing slashes of a directory ("~/Workspaces/" and
 # "~/Workspaces" must behave the same), keeping "/" as is.
 normalize_dir() {

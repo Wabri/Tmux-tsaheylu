@@ -123,97 +123,130 @@ NB: When a new [Worktree](#rocket-manage-gitworktree) is created all the templat
 
 NB2: Whenever a new [Clone](#rocket-clone-a-project) is done the default template is apply.
 
-### :rocket: Manage Claude Code sessions
+### :rocket: Manage AI agent sessions
 
-Find, jump to, rename and start [Claude Code](https://docs.claude.com/en/docs/claude-code) sessions running in any tmux session.
-A pane is considered a Claude session when its current command is `claude`.
+Find, jump to, rename and start sessions of AI coding CLIs ([Claude Code](https://docs.claude.com/en/docs/claude-code), Gemini CLI, OpenCode, …) running in any tmux session.
+
+NB: the plugin only launches the CLIs and tracks their panes: installing them, logging in and subscriptions are handled by each CLI.
+
+#### Agents
+
+The agents are configured with tmux options, by default only `claude`:
+
+```tmux
+set -g @agents 'claude gemini opencode'
+set -g @agent_gemini_cmd 'gemini'
+set -g @agent_opencode_cmd 'opencode'
+```
+
+For each agent id listed in `@agents`:
+
+| Option | Default | Description |
+|---|---|---|
+| `@agent_<id>_cmd` | the id | Command started in new windows |
+| `@agent_<id>_match` | the program is `<id>` (also run by `node`, `bun`, `deno` or `python`) | Extended regex matched against the command line of the pane's foreground process |
+| `@agent_<id>_name_flag` | `-n` for `claude`, none otherwise | Flag that sets the session name at launch |
+| `@agent_<id>_rename_cmd` | `/rename` for `claude`, none otherwise | Text sent to the agent, followed by the new name, to rename its session natively |
+| `@agent_<id>_prompt_marker` | `❯` for `claude`, none otherwise | Start of the agent's input line: the native rename is sent only when the input is empty |
+| `@agent_<id>_icon` | the id | Short marker shown in the list |
+
+Set an option to `''` to disable a default (e.g. `set -g @agent_claude_rename_cmd ''`).
+
+A pane is an agent session when the command line of its foreground process matches an agent's `match` regex (the first one wins), so CLIs running as `node` (e.g. `node /usr/local/bin/gemini`) are detected too, while a program that only has the id in its arguments (e.g. `less notes/claude`) is not. The regex is a POSIX extended regex, matched with `awk`: `\b` and similar shortcuts are not supported, use `( |$)` instead. The agent is recorded in the pane option `@agent_name`.
 
 #### Search and switch
 
 Those are the steps:
 
-- `prefix`–`a` => open the Claude sessions popup
-- Type to fuzzy search across session:window, conversation title (or custom name) and path
+- `prefix`–`a` => open the agent sessions popup
+- Type to fuzzy search across session:window, agent, title (or custom name) and path: e.g. type `gemini` to list only the Gemini sessions
 - The preview on the right follows the selected pane live
 - `enter` or double-click => switch to that pane
+
+When no agent session is running the popup shows only the new session entries.
 
 #### Rename
 
 Those are the steps:
 
-- `prefix`–`a` => open the Claude sessions popup
+- `prefix`–`a` => open the agent sessions popup
 - Move on a session and press `ctrl-r`
 - Type the new name
 
-The name is stored in the pane option `@claude_label` and shown in the list instead of the title.
+The name is stored in the pane option `@agent_label` and shown in the list instead of the title.
 The window is renamed too, keeping the worktree prefix for worktree windows (`wt2:feature` => `wt2:<name>`).
-If the installed Claude Code has the `/rename` command and Claude is idle, the conversation is renamed as well (see `@claude_rename_conversation`).
+When the agent has a `rename_cmd` (Claude Code: `/rename`), is not busy and has nothing typed in its input line, its session is renamed as well.
 
 #### New session in a project
 
 Those are the steps:
 
-- `prefix`–`a` => open the Claude sessions popup
-- Press `ctrl-n` (or select `+ New Claude session in a workspace project`)
+- `prefix`–`a` => open the agent sessions popup
+- Press `ctrl-n` (or select `+ New agent session in a workspace project`)
+- Select the agent (skipped when only one is configured)
 - Select a project in the workspaces
+- Type a session name, or leave it empty
 
-The project session is opened (or created) with the same rules used for [open project](#rocket-open-project) and a new window running `@claude_command` is opened in it.
+The project session is opened (or created) with the same rules used for [open project](#rocket-open-project) and the agent is started there: in the first window when the session is new, otherwise in a new window.
+The session name is passed to the agent with its `name_flag` (e.g. `claude -n '<name>'`) and used for the window name and `@agent_label`.
 
 #### New session in a worktree
 
 Those are the steps:
 
-- `prefix`–`a` => open the Claude sessions popup
-- Press `ctrl-w` (or select `+ New Claude session in a git worktree`)
+- `prefix`–`a` => open the agent sessions popup
+- Press `ctrl-w` (or select `+ New agent session in a git worktree`)
+- Select the agent (skipped when only one is configured)
 - Select a project in the workspaces
 - Select one of its worktrees, or `+ Create a new worktree` to create one as in the [worktree add feature](#add-feature)
+- Type a session name, or leave it empty
 
-A new window named `wtN:<branch>` running `@claude_command` is opened in the worktree.
+The agent is started in the worktree, in a window named `wtN:<branch>` (`wtN:<name>` with a session name).
 
-#### Resume a conversation
+#### Study a whole workspace or group
+
+Useful to study a ticket that spans several projects: the agent runs above the projects and can read and search all of them.
 
 Those are the steps:
 
-- `prefix`–`a` => open the Claude sessions popup
+- `prefix`–`a` => open the agent sessions popup
+- Press `ctrl-s` (or select `+ New agent session on a whole workspace or group`)
+- Select the agent (skipped when only one is configured)
+- Select a workspace (e.g. `Github-Org`) or a group (e.g. `Github-Org/team`)
+- Type a session name, or leave it empty
+
+A session with the name of the workspace or group is opened (or created) and the agent is started in it.
+
+NB: a group is often enough and keeps the agent faster and more focused than a whole workspace. Worktree projects contain the same code once per worktree (`wt1`, `wt2`, …), so you may want to tell the agent to look only at `wt1`.
+
+#### Claude Code only: resume a conversation
+
+Available when `claude` is in `@agents`. Those are the steps:
+
+- `prefix`–`a` => open the agent sessions popup
 - Press `ctrl-o` (or select `+ Resume a Claude conversation in a project`)
 - Select a project in the workspaces
 - If the project has more than one worktree, select the worktree (Claude Code stores conversations per directory)
 
-A new window running `@claude_command --resume` is opened there, and Claude Code shows its own picker with the conversations of that directory.
+The agent is started with `--resume` there, and Claude Code shows its own picker with the conversations of that directory.
 
-#### Search all past conversations
+#### Claude Code only: search all past conversations
 
-Those are the steps:
+Available when `claude` is in `@agents`. Those are the steps:
 
-- `prefix`–`a` => open the Claude sessions popup
+- `prefix`–`a` => open the agent sessions popup
 - Press `ctrl-f` (or select `+ Search all past Claude conversations`)
 - Type to fuzzy search across date, title, directory and branch of every conversation saved on this machine (newest first, the preview shows its last messages)
 - `enter` => resume it
-- `ctrl-d` => delete it (asks for confirmation, running conversations cannot be deleted)
+- `ctrl-d` => delete it (asks for confirmation; live conversations cannot be deleted: a warning is shown when a Claude session runs in the conversation's directory)
 
-The conversation is resumed with `@claude_command --resume <id>` in a new window opened in its original directory, inside the session it belongs to: the project session for a project or worktree (window `wtN:<branch>`), the workspace or group session for a [study](#study-a-whole-workspace-or-group) conversation, otherwise a session named after the directory. Conversations marked with `●` are already running: `enter` jumps to them instead.
+The conversation is resumed with `--resume <id>` in its original directory, inside the session it belongs to: the project session for a project or worktree (window `wtN:<branch>`), the workspace or group session for a [study](#study-a-whole-workspace-or-group) conversation, otherwise a session named after the directory. Conversations marked with `●` are already running: `enter` jumps to them instead.
 
 Deleting removes the conversation file and the data Claude Code keeps under the same session id (subagent transcripts and tool results, `file-history`, `session-env`): it cannot be resumed afterwards.
 
 The title is the `/rename` name, otherwise the one generated by Claude, otherwise the first prompt. Conversations are read from `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`).
 
 NB: this reads Claude Code's internal conversation files, which are not a documented interface, so a Claude Code update could break the list (resuming uses the documented `--resume` option).
-
-#### Study a whole workspace or group
-
-Useful to study a ticket that spans several projects: Claude runs above the projects and can read and search all of them.
-
-Those are the steps:
-
-- `prefix`–`a` => open the Claude sessions popup
-- Press `ctrl-s` (or select `+ New Claude session on a whole workspace or group`)
-- Select a workspace (e.g. `Github-Org`) or a group (e.g. `Github-Org/team`)
-
-A session with the name of the workspace or group is opened (or created) and a new window running `@claude_command` is opened in it.
-
-NB: a group is often enough and keeps Claude faster and more focused than a whole workspace. Worktree projects contain the same code once per worktree (`wt1`, `wt2`, …), so you may want to tell Claude to look only at `wt1`.
-
-When no Claude session is running the popup shows only the new session entries.
 
 ## :wrench: Configuration
 
@@ -226,9 +259,8 @@ set -g @worktree_abilitate 'true'                   # Abilitate or not the workt
 set -g @bind_open_project 'W'                       # Change binding of [open project](#rocket-open-project)
 set -g @bind_cloning_project 'G'                    # Change binding of [cloning project](#rocket-clone_a_project)
 set -g @bind_template_selection 'T'                 # Change binding of [manage template](#rocket-manage-templates)
-set -g @bind_claude_sessions 'a'                    # Change binding of [manage Claude Code sessions](#rocket-manage-claude-code-sessions)
-set -g @claude_command 'claude'                     # Command started in new Claude windows
-set -g @claude_rename_conversation 'true'           # Also send /rename to Claude when renaming a session (true|false)
+set -g @bind_agent_sessions 'a'                     # Change binding of [manage AI agent sessions](#rocket-manage-ai-agent-sessions)
+set -g @agents 'claude'                             # Agents managed by the sessions popup (see [agents](#agents))
 ```
 
 ## :package: Installation

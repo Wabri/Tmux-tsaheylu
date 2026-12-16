@@ -7,7 +7,7 @@ source "$(dirname "$0")/helpers.sh"
 source "$(dirname "$0")/gitworktree_management.sh"
 
 if [[ "${1-}" =~ ^-*h(elp)?$ ]]; then
-    echo 'Usage: ./claude_sessions.sh workspace_dir worktree_abilitate template_dir
+    echo 'Usage: ./agent_sessions.sh workspace_dir worktree_abilitate template_dir
     '
     exit
 fi
@@ -20,12 +20,136 @@ ACTION_RESUME="+resume"
 ACTION_STUDY="+study"
 ACTION_HISTORY="+history"
 ACTION_CREATE_WORKTREE="+create"
-IDLE_GLYPH="✳"
 # Field separator for tmux formats: unlike a tab it is not IFS whitespace,
-# so empty fields (e.g. no @claude_label) are preserved by read.
+# so empty fields (e.g. no @agent_label) are preserved by read.
 SEP=$'\x1f'
 
-# Split a Claude pane title ("✳ Topic") into its status glyph and topic.
+# ---------------------------------------------------------------------------
+# Agent registry
+#
+#   @agents                  space-separated agent ids (default "claude")
+#   @agent_<id>_cmd          launch command (default: the id)
+#   @agent_<id>_match        extended regex matched against the command line
+#                            of the pane's foreground process (default: the
+#                            program is <id>, possibly run by an interpreter
+#                            such as node: see agent_match)
+#   @agent_<id>_name_flag    flag setting a session name at launch
+#                            (default: "-n" for claude, none otherwise)
+#   @agent_<id>_rename_cmd   text sent to the agent, followed by the new name,
+#                            to rename its session natively
+#                            (default: "/rename" for claude, none otherwise)
+#   @agent_<id>_prompt_marker
+#                            start of the agent's input line, used to send
+#                            the native rename only when the input is empty
+#                            (default: "❯" for claude, none otherwise)
+#   @agent_<id>_icon         short marker shown in the list (default: the id)
+#
+# Options set to '' are kept empty, e.g. to disable the claude defaults.
+# ---------------------------------------------------------------------------
+
+agent_ids() {
+    local ids
+    read -r -a ids <<<"$(get_tmux_option "@agents" "claude")"
+    printf '%s\n' "${ids[@]}"
+}
+
+has_agent() {
+    local id
+    while IFS= read -r id; do
+        [[ $id == "$1" ]] && return 0
+    done < <(agent_ids)
+    return 1
+}
+
+agent_cmd() {
+    get_tmux_option "@agent_${1}_cmd" "$1"
+}
+
+# Default: the program (first word, any directory) is the id, or an
+# interpreter (node, bun, deno, python) runs a script named after the id:
+# "claude --resume", "/usr/bin/node /usr/local/bin/gemini". Arguments of
+# other programs (e.g. "less notes/claude") do not match.
+agent_match() {
+    local id
+    id=$(printf '%s' "$1" | sed 's/[][\.*^$+?(){}|/]/\\&/g')
+    get_tmux_option "@agent_${1}_match" \
+        "^(([^ ]*/)?(node|nodejs|bun|deno|python[0-9.]*)( +-[^ ]*)* +)?([^ ]*/)?${id}( |\$)"
+}
+
+agent_name_flag() {
+    local default=""
+    [[ $1 == "claude" ]] && default="-n"
+    get_tmux_option_allow_empty "@agent_${1}_name_flag" "$default"
+}
+
+agent_rename_cmd() {
+    local default=""
+    [[ $1 == "claude" ]] && default="/rename"
+    get_tmux_option_allow_empty "@agent_${1}_rename_cmd" "$default"
+}
+
+agent_prompt_marker() {
+    local default=""
+    [[ $1 == "claude" ]] && default="❯"
+    get_tmux_option_allow_empty "@agent_${1}_prompt_marker" "$default"
+}
+
+# True when the agent's input line (the last line starting with its prompt
+# marker) holds no text, so a typed command is not mixed with a draft.
+agent_input_empty() {
+    local pane_id=$1
+    local marker=$2
+    tmux capture-pane -p -t "$pane_id" 2>/dev/null | awk -v m="$marker" -v nbsp=$'\xc2\xa0' '
+        { line = $0; sub(/^[ \t]+/, "", line) }
+        index(line, m) == 1 { input = substr(line, length(m) + 1); found = 1 }
+        END {
+            if (!found) exit 1
+            gsub(nbsp, "", input); gsub(/[ \t]/, "", input)
+            exit input == "" ? 0 : 1
+        }'
+}
+
+agent_icon() {
+    get_tmux_option "@agent_${1}_icon" "$1"
+}
+
+# Quote a value for the pane's shell (bash, zsh and fish all accept it).
+shell_quote() {
+    local value=${1//\'/\'\\\'\'}
+    printf "'%s'" "$value"
+}
+
+# Command typed in a new window to start an agent, with its session name
+# when the agent has a flag for it.
+launch_command() {
+    local agent=$1
+    local name=$2
+    local command flag
+    command=$(agent_cmd "$agent")
+    flag=$(agent_name_flag "$agent")
+    if [[ -n $name && -n $flag ]]; then
+        command="$command $flag $(shell_quote "$name")"
+    fi
+    printf '%s\n' "$command"
+}
+
+# Window name carrying a session name, keeping the worktree prefix of
+# worktree windows ("wt2:feature" + "Fix" => "wt2:Fix").
+labelled_window_name() {
+    local window_name=$1
+    local label=$2
+    if [[ $window_name =~ ^(wt[0-9]+): ]]; then
+        echo "${BASH_REMATCH[1]}:$label"
+    else
+        echo "$label"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Detection
+# ---------------------------------------------------------------------------
+
+# Split an agent pane title ("✳ Topic") into its status glyph and topic.
 # Prints "glyph<SEP>topic"; the glyph is empty when the title has none.
 split_title() {
     local title=$1
@@ -37,75 +161,135 @@ split_title() {
     fi
 }
 
-pad() {
-    local text=$1
-    local width=$2
-    printf '%s%*s' "$text" $((width - ${#text})) ''
+# True when a title glyph is a spinner (braille patterns, U+2800-U+28FF),
+# which agents such as Claude Code show while they are working.
+is_busy_glyph() {
+    printf '%s' "$1" | LC_ALL=C grep -q $'^\xe2[\xa0-\xa3]'
 }
 
-# One line per Claude pane: "pane_id<TAB>display", followed by the actions.
-list_entries() {
-    local panes=() line
-    while IFS= read -r line; do
-        [[ -n $line ]] && panes+=("$line")
-    done < <(tmux list-panes -a -f '#{==:#{pane_current_command},claude}' \
-        -F "#{pane_id}$SEP#{session_name}:#{window_index}$SEP#{pane_title}$SEP#{@claude_label}$SEP#{pane_current_path}" 2>/dev/null)
+# One record per pane running a configured agent:
+# pane_id<SEP>agent<SEP>session:window<SEP>title<SEP>@agent_label<SEP>path<SEP>@agent_session_id
+# The command line of each pane's foreground process (read with a single ps
+# call) is matched against the agents' regexes, first match wins: unlike
+# #{pane_current_command} it also identifies CLIs that run as "node".
+# The detected agent is recorded in the pane option @agent_name.
+list_agent_panes() {
+    local agents="" id
+    while IFS= read -r id; do
+        agents+="$id$SEP$(agent_match "$id")$SEP"
+    done < <(agent_ids)
 
-    local ids=() locations=() names=() paths=()
-    local id location title label path glyph topic
-    local location_width=0 name_width=0
-    for line in "${panes[@]}"; do
-        IFS="$SEP" read -r id location title label path <<<"$line"
+    local records
+    records=$(
+        {
+            ps -A -o tty=,tpgid=,pgid=,pid=,args= 2>/dev/null
+            echo "$SEP"
+            tmux list-panes -a -F "#{pane_tty}$SEP#{pane_id}$SEP#{session_name}:#{window_index}$SEP#{pane_title}$SEP#{@agent_label}$SEP#{pane_current_path}$SEP#{@agent_session_id}$SEP#{pane_current_command}" 2>/dev/null
+        } | AGENTS="$agents" awk -v sep="$SEP" '
+            BEGIN {
+                n = split(ENVIRON["AGENTS"], a, sep)
+                for (i = 1; i + 1 <= n; i += 2) { ids[++count] = a[i]; res[count] = a[i + 1] }
+            }
+            $0 == sep { panes = 1; next }
+            !panes {
+                # Foreground process of each tty: in the terminal process
+                # group (tpgid == pgid), preferring the group leader.
+                if ($2 != $3) next
+                args = $0
+                sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]*/, "", args)
+                if (!($1 in fg) || $3 == $4) fg[$1] = args
+                next
+            }
+            {
+                split($0, f, sep)
+                tty = f[1]; sub(/^\/dev\//, "", tty)
+                line = (tty in fg) ? fg[tty] : f[8]
+                for (i = 1; i <= count; i++) {
+                    if (line ~ res[i]) {
+                        print f[2] sep ids[i] sep f[3] sep f[4] sep f[5] sep f[6] sep f[7]
+                        break
+                    }
+                }
+            }'
+    )
+    [[ -z $records ]] && return 0
+
+    local commands=() pane agent
+    while IFS="$SEP" read -r pane agent _; do
+        commands+=(set-option -p -t "$pane" @agent_name "$agent" \;)
+    done <<<"$records"
+    tmux "${commands[@]}" 2>/dev/null
+    echo "$records"
+}
+
+# ---------------------------------------------------------------------------
+# Main list
+# ---------------------------------------------------------------------------
+
+# One line per agent pane: "pane_id<TAB>display", followed by the actions.
+list_entries() {
+    local ids=() locations=() icons=() names=() paths=()
+    local id agent location title label path session_id glyph topic icon
+    local location_width=0 icon_width=0 name_width=0
+    local -A icon_of=()
+    while IFS="$SEP" read -r id agent location title label path session_id; do
+        [[ -z $id ]] && continue
         IFS="$SEP" read -r glyph topic <<<"$(split_title "$title")"
         [[ -n $label ]] && topic=$label
+        [[ -n ${icon_of[$agent]-} ]] || icon_of[$agent]=$(agent_icon "$agent")
+        icon=${icon_of[$agent]}
         ids+=("$id")
         locations+=("$location")
+        icons+=("$icon")
         names+=("${glyph:- } $topic")
         paths+=("${path/#"$HOME"/\~}")
         ((${#location} > location_width)) && location_width=${#location}
-        ((${#topic} + 2 > name_width)) && name_width=$((${#topic} + 2))
-    done
+        ((${#icon} > icon_width)) && icon_width=${#icon}
+        ((${#names[-1]} > name_width)) && name_width=${#names[-1]}
+    done < <(list_agent_panes)
 
-    local i
+    local i a b c
     for i in "${!ids[@]}"; do
-        printf '%s\t%s  %s  %s\n' "${ids[$i]}" \
-            "$(pad "${locations[$i]}" "$location_width")" \
-            "$(pad "${names[$i]}" "$name_width")" \
-            "${paths[$i]}"
+        printf -v a '%s%*s' "${locations[$i]}" $((location_width - ${#locations[$i]})) ''
+        printf -v b '%s%*s' "${icons[$i]}" $((icon_width - ${#icons[$i]})) ''
+        printf -v c '%s%*s' "${names[$i]}" $((name_width - ${#names[$i]})) ''
+        printf '%s\t%s  %s  %s  %s\n' "${ids[$i]}" "$a" "$b" "$c" "${paths[$i]}"
     done
-    printf '%s\t%s\n' "$ACTION_NEW_PROJECT" "+ New Claude session in a workspace project (ctrl-n)"
-    printf '%s\t%s\n' "$ACTION_NEW_WORKTREE" "+ New Claude session in a git worktree (ctrl-w)"
-    printf '%s\t%s\n' "$ACTION_RESUME" "+ Resume a Claude conversation in a project (ctrl-o)"
-    printf '%s\t%s\n' "$ACTION_STUDY" "+ New Claude session on a whole workspace or group (ctrl-s)"
-    printf '%s\t%s\n' "$ACTION_HISTORY" "+ Search all past Claude conversations (ctrl-f)"
+    printf '%s\t%s\n' "$ACTION_NEW_PROJECT" "+ New agent session in a workspace project (ctrl-n)"
+    printf '%s\t%s\n' "$ACTION_NEW_WORKTREE" "+ New agent session in a git worktree (ctrl-w)"
+    printf '%s\t%s\n' "$ACTION_STUDY" "+ New agent session on a whole workspace or group (ctrl-s)"
+    if has_agent claude; then
+        printf '%s\t%s\n' "$ACTION_RESUME" "+ Resume a Claude conversation in a project (ctrl-o)"
+        printf '%s\t%s\n' "$ACTION_HISTORY" "+ Search all past Claude conversations (ctrl-f)"
+    fi
 }
 
 preview() {
     local id=$1
     case "$id" in
     "$ACTION_NEW_PROJECT")
-        echo "Select a workspace project, open (or create) its tmux session"
-        echo "and start a new window there running: $(claude_command)"
+        echo "Pick an agent (when several are configured) and a workspace"
+        echo "project, open (or create) its tmux session and start the agent"
+        echo "in a new window there."
         ;;
     "$ACTION_NEW_WORKTREE")
-        echo "Select a workspace project, then one of its git worktrees"
-        echo "(or create a new one) and start a new window there running:"
-        claude_command
+        echo "Pick an agent (when several are configured), a workspace project"
+        echo "and one of its git worktrees (or create a new one), and start the"
+        echo "agent in a new window there."
+        ;;
+    "$ACTION_STUDY")
+        echo "Pick an agent (when several are configured) and a workspace"
+        echo "(e.g. Github-Org) or a group (e.g. Github-Org/team), and start the"
+        echo "agent there: it can then read and search every project under that"
+        echo "tree, useful to study a ticket that spans several projects."
         ;;
     "$ACTION_RESUME")
         echo "Select a workspace project (and one of its worktrees, if it has"
         echo "more than one) and start a new window there running:"
-        echo "$(claude_command) --resume"
+        echo "$(agent_cmd claude) --resume"
         echo
         echo "Claude then shows its own picker with the conversations of that"
         echo "directory."
-        ;;
-    "$ACTION_STUDY")
-        echo "Select a workspace (e.g. Github-Org) or a group (e.g. Github-Org/team)"
-        echo "and start a new window there running: $(claude_command)"
-        echo
-        echo "Claude can then read and search every project under that tree,"
-        echo "useful to study a ticket that spans several projects."
         ;;
     "$ACTION_HISTORY")
         echo "Search every Claude Code conversation saved on this machine and"
@@ -141,18 +325,6 @@ refresh_preview_loop() {
     done
 }
 
-claude_command() {
-    get_tmux_option "@claude_command" "claude"
-}
-
-# True when the installed Claude Code provides the /rename slash command.
-claude_supports_rename() {
-    local bin
-    bin=$(command -v "$(claude_command | awk '{print $1}')") || return 1
-    bin=$(readlink -f "$bin" 2>/dev/null || echo "$bin")
-    LC_ALL=C grep -aqF 'Usage: /rename' "$bin" 2>/dev/null
-}
-
 switch_to_pane() {
     local pane_id=$1
     tmux switch-client -t "$pane_id"
@@ -162,48 +334,102 @@ switch_to_pane() {
 
 rename_session() {
     local pane_id=$1
-    local title label glyph topic
+    local title label agent glyph topic
     title=$(tmux display-message -p -t "$pane_id" '#{pane_title}')
-    label=$(tmux display-message -p -t "$pane_id" '#{@claude_label}')
+    label=$(tmux display-message -p -t "$pane_id" '#{@agent_label}')
+    agent=$(tmux display-message -p -t "$pane_id" '#{@agent_name}')
     IFS="$SEP" read -r glyph topic <<<"$(split_title "$title")"
 
     local new_label
     read -rep "New name for '${label:-$topic}' (empty to cancel)> " -i "${label:-$topic}" new_label
     [[ -z $new_label ]] && return 0
 
-    tmux set-option -p -t "$pane_id" @claude_label "$new_label"
+    tmux set-option -p -t "$pane_id" @agent_label "$new_label"
+    tmux rename-window -t "$pane_id" \
+        "$(labelled_window_name "$(tmux display-message -p -t "$pane_id" '#{window_name}')" "$new_label")"
 
-    local window_name
-    window_name=$(tmux display-message -p -t "$pane_id" '#{window_name}')
-    if [[ $window_name =~ ^(wt[0-9]+): ]]; then
-        tmux rename-window -t "$pane_id" "${BASH_REMATCH[1]}:$new_label"
-    else
-        tmux rename-window -t "$pane_id" "$new_label"
+    # Agent-native rename, only for agents that have one. Checked right
+    # before sending (the user may have taken a while to type the name): not
+    # while the agent is working, and not over a draft in its input line, so
+    # the text is not mixed with a running turn or submitted with the draft.
+    local rename_cmd="" marker reason=""
+    [[ -n $agent ]] && rename_cmd=$(agent_rename_cmd "$agent")
+    [[ -z $rename_cmd ]] && return 0
+    IFS="$SEP" read -r glyph topic <<<"$(split_title "$(tmux display-message -p -t "$pane_id" '#{pane_title}')")"
+    marker=$(agent_prompt_marker "$agent")
+    if is_busy_glyph "$glyph"; then
+        reason="$agent is busy"
+    elif [[ -n $marker ]] && ! agent_input_empty "$pane_id" "$marker"; then
+        reason="$agent's input is not empty"
     fi
+    if [[ -n $reason ]]; then
+        echo "$reason: its session was not renamed (pane and window renamed)."
+        read -rsn1 -p "Press any key to continue"
+        return 0
+    fi
+    tmux send-keys -t "$pane_id" -l -- "$rename_cmd $new_label"
+    tmux send-keys -t "$pane_id" Enter
+}
 
-    # Rename the conversation itself, only when Claude is idle at its prompt
-    # so the command is not mixed with a running turn.
-    if [[ $(get_tmux_option "@claude_rename_conversation" "true") == "true" ]] && claude_supports_rename; then
-        if [[ $glyph == "$IDLE_GLYPH" ]]; then
-            tmux send-keys -t "$pane_id" -l -- "/rename $new_label"
-            tmux send-keys -t "$pane_id" Enter
-        else
-            echo "Claude is busy: conversation not renamed (pane and window renamed)."
-            read -rsn1 -p "Press any key to continue"
-        fi
+# ---------------------------------------------------------------------------
+# New sessions
+# ---------------------------------------------------------------------------
+
+# Agent to start: the only configured one, or picked with fzf.
+select_agent() {
+    local ids=() id
+    while IFS= read -r id; do
+        ids+=("$id")
+    done < <(agent_ids)
+    ((${#ids[@]} == 0)) && return 1
+    if ((${#ids[@]} == 1)); then
+        echo "${ids[0]}"
+        return
     fi
+    local selection
+    selection=$(for id in "${ids[@]}"; do
+        printf '%s\t%s  (%s)\n' "$id" "$(agent_icon "$id")" "$(agent_cmd "$id")"
+    done | fzf --delimiter=$'\t' --with-nth=2.. --layout=reverse --prompt="Agent> ")
+    [ -z "$selection" ] && return 1
+    echo "${selection%%$'\t'*}"
+}
+
+# Optional name of a new session.
+ask_session_name() {
+    local name
+    read -rep "Session name (empty for none)> " name
+    echo "$name"
+}
+
+# Start an agent in a project session (see tmux_open_session_with_command),
+# with an optional session name: passed to the agent when it has a name flag,
+# and used for the window name and the pane option @agent_label.
+start_agent() {
+    local session_name=$1
+    local session_root=$2
+    local path=$3
+    local window_name=$4
+    local agent=$5
+    local name=$6
+    local pane_id
+    [[ -n $name ]] && window_name=$(labelled_window_name "$window_name" "$name")
+    pane_id=$(tmux_open_session_with_command "$session_name" "$session_root" "$path" \
+        "$window_name" "$(launch_command "$agent" "$name")") || return 1
+    tmux set-option -p -t "$pane_id" @agent_name "$agent"
+    [[ -n $name ]] && tmux set-option -p -t "$pane_id" @agent_label "$name"
+    switch_to_pane "$pane_id"
 }
 
 new_project_session() {
-    local selected_project path session_name pane_id
+    local agent selected_project path session_name
+    agent=$(select_agent) || return 1
     selected_project=$(select_project "$workspace_dir")
     [ -z "$selected_project" ] && return 1
     path=$(project_path "$workspace_dir" "$selected_project")
     session_name=$(project_session_name "$selected_project")
 
-    pane_id=$(tmux_open_session_with_command "$session_name" "$path" "$path" \
-        "$(worktree_window_name "$path" claude)" "$(claude_command)") || return 1
-    switch_to_pane "$pane_id"
+    start_agent "$session_name" "$path" "$path" "$(worktree_window_name "$path" "$agent")" \
+        "$agent" "$(ask_session_name)"
 }
 
 # "path<TAB>wtN:branch  ~/path" for each worktree of the repository.
@@ -248,7 +474,8 @@ select_worktree() {
 }
 
 new_worktree_session() {
-    local selected_project repo_path session_name
+    local agent selected_project repo_path session_name
+    agent=$(select_agent) || return 1
     selected_project=$(select_project "$workspace_dir")
     [ -z "$selected_project" ] && return 1
     repo_path=$(project_path "$workspace_dir" "$selected_project")
@@ -260,25 +487,60 @@ new_worktree_session() {
         return 1
     fi
 
-    local worktree_path
+    local worktree_path name
     worktree_path=$(select_worktree "$repo_path" \
-        "Start Claude in a worktree of $selected_project" true) || return 1
+        "Start $agent in a worktree of $selected_project" true) || return 1
+    name=$(ask_session_name)
 
     if [[ $worktree_path == "$ACTION_CREATE_WORKTREE" ]]; then
         tmux_open_session "$session_name" "$repo_path"
         cd "$repo_path" || return 1
         worktree_window_session=$session_name
-        worktree_window_command=$(claude_command)
-        add_action
+        worktree_window_command=$(launch_command "$agent" "$name")
+        worktree_window_pane=""
+        worktree_existing_path=""
+        local status
+        add_action && status=0 || status=$?
+        # The branch already has a worktree and the user chose to move there.
+        if ((status == 2)) && [[ -n $worktree_existing_path ]]; then
+            start_agent "$session_name" "$repo_path" "$worktree_existing_path" \
+                "$(worktree_window_name "$worktree_existing_path" "$(basename "$worktree_existing_path")")" \
+                "$agent" "$name"
+            return
+        fi
+        ((status == 0)) || return 1
+        if [[ -n $worktree_window_pane ]]; then
+            tmux set-option -p -t "$worktree_window_pane" @agent_name "$agent"
+            if [[ -n $name ]]; then
+                tmux set-option -p -t "$worktree_window_pane" @agent_label "$name"
+                tmux rename-window -t "$worktree_window_pane" "$(labelled_window_name \
+                    "$(tmux display-message -p -t "$worktree_window_pane" '#{window_name}')" "$name")"
+            fi
+        fi
         return
     fi
 
-    local pane_id
-    pane_id=$(tmux_open_session_with_command "$session_name" "$repo_path" "$worktree_path" \
+    start_agent "$session_name" "$repo_path" "$worktree_path" \
         "$(worktree_window_name "$worktree_path" "$(basename "$worktree_path")")" \
-        "$(claude_command)") || return 1
-    switch_to_pane "$pane_id"
+        "$agent" "$name"
 }
+
+# Start an agent at the workspace or group level, to work across all the
+# projects below it.
+study_session() {
+    local agent selected path
+    agent=$(select_agent) || return 1
+    selected=$(select_workspace_or_group "$workspace_dir")
+    [ -z "$selected" ] && return 1
+    path="$workspace_dir/$selected"
+
+    start_agent "$(project_session_name "$selected")" "$path" "$path" "$agent" \
+        "$agent" "$(ask_session_name)"
+}
+
+# ---------------------------------------------------------------------------
+# Claude Code only: resume, and search of the saved conversations
+# ---------------------------------------------------------------------------
 
 # Open a window in a project (or one of its worktrees) running
 # "claude --resume": Claude Code then shows its own picker with the
@@ -300,7 +562,8 @@ resume_session() {
     local pane_id
     pane_id=$(tmux_open_session_with_command "$session_name" \
         "$(project_path "$workspace_dir" "$selected_project")" "$path" \
-        "$(worktree_window_name "$path" claude)" "$(claude_command) --resume") || return 1
+        "$(worktree_window_name "$path" claude)" "$(agent_cmd claude) --resume") || return 1
+    tmux set-option -p -t "$pane_id" @agent_name claude
     switch_to_pane "$pane_id"
 }
 
@@ -364,39 +627,62 @@ list_conversations() {
     ' "${files[@]}" | LC_ALL=C sort -t "$SEP" -k3,3r
 }
 
-# Running Claude panes, read with a single tmux call into the CLAUDE_PANE_*
-# arrays: id, directory, title without its status glyph, @claude_label and
-# @claude_session_id (set when this script resumes a conversation).
+# Running Claude panes into the CLAUDE_PANE_* arrays: id, directory, title
+# without its status glyph, @agent_label and @agent_session_id (set when
+# this script resumes a conversation).
 load_claude_panes() {
     CLAUDE_PANE_IDS=()
     CLAUDE_PANE_PATHS=()
     CLAUDE_PANE_TOPICS=()
     CLAUDE_PANE_LABELS=()
     CLAUDE_PANE_SESSION_IDS=()
-    local id path title label session_id glyph topic
-    while IFS="$SEP" read -r id path title label session_id; do
-        [[ -z $id ]] && continue
+    local id agent location title label path session_id glyph topic
+    while IFS="$SEP" read -r id agent location title label path session_id; do
+        [[ $agent == "claude" ]] || continue
         IFS="$SEP" read -r glyph topic <<<"$(split_title "$title")"
         CLAUDE_PANE_IDS+=("$id")
         CLAUDE_PANE_PATHS+=("$path")
         CLAUDE_PANE_TOPICS+=("$topic")
         CLAUDE_PANE_LABELS+=("$label")
         CLAUDE_PANE_SESSION_IDS+=("$session_id")
-    done < <(tmux list-panes -a -f '#{==:#{pane_current_command},claude}' \
-        -F "#{pane_id}$SEP#{pane_current_path}$SEP#{pane_title}$SEP#{@claude_label}$SEP#{@claude_session_id}" 2>/dev/null)
+    done < <(list_agent_panes)
 }
 
-# The list_conversations records with a sixth field: the pane running the
-# conversation, if any. tmux does not know which conversation a pane runs:
-# - a pane resumed by this script carries the session id and is matched on it;
+# Fill CONV_LINES with the list_conversations records plus a sixth field,
+# the pane running the conversation, if any, and the CLAUDE_PANE_* arrays.
+# tmux does not know which conversation a pane runs:
+# - a pane resumed by this script carries the session id and is matched on
+#   it, but only while that transcript is the most recently written one of
+#   its directory: after /clear or /resume inside that Claude another
+#   transcript becomes the newest and the pinned id is ignored;
 # - other panes are matched on directory and title, and only to the most
 #   recent such conversation (the one being written to), so older
 #   conversations with the same title are not taken for running ones.
-conversation_records() {
+load_conversations() {
     load_claude_panes
-    local -A claimed=()
-    local line file cwd stamp branch title id pane i
+    CONV_LINES=()
+    local lines=() line file cwd stamp branch title id pane i dir
+    local -A newest=() cwd_of=() claimed=()
     while IFS= read -r line; do
+        lines+=("$line")
+        IFS="$SEP" read -r file cwd _ <<<"$line"
+        id=${file##*/}
+        id=${id%.jsonl}
+        cwd_of[$id]=$cwd
+        # Records are sorted newest first.
+        [[ -n ${newest[$cwd]-} ]] || newest[$cwd]=$id
+    done < <(list_conversations)
+
+    for i in "${!CLAUDE_PANE_IDS[@]}"; do
+        id=${CLAUDE_PANE_SESSION_IDS[i]}
+        [[ -z $id ]] && continue
+        dir=${cwd_of[$id]-}
+        if [[ -z $dir || ${newest[$dir]-} != "$id" ]]; then
+            CLAUDE_PANE_SESSION_IDS[i]=""
+        fi
+    done
+
+    for line in "${lines[@]}"; do
         IFS="$SEP" read -r file cwd stamp branch title <<<"$line"
         id=${file##*/}
         id=${id%.jsonl}
@@ -418,8 +704,14 @@ conversation_records() {
             done
         fi
         [[ -n $pane ]] && claimed[$pane]=1
-        printf '%s%s%s\n' "$line" "$SEP" "$pane"
-    done < <(list_conversations)
+        CONV_LINES+=("$line$SEP$pane")
+    done
+}
+
+conversation_records() {
+    load_conversations
+    ((${#CONV_LINES[@]} > 0)) && printf '%s\n' "${CONV_LINES[@]}"
+    return 0
 }
 
 # The conversation_records record of one conversation file.
@@ -434,7 +726,7 @@ conversation_entries() {
     local records=() titles=()
     while IFS= read -r line; do
         IFS="$SEP" read -r file cwd stamp branch title pane <<<"$line"
-        ((${#title} > 100)) && title="${title:0:100}..."
+        ((${#title} > 60)) && title="${title:0:57}..."
         records+=("$line")
         titles+=("$title")
     done < <(conversation_records)
@@ -443,7 +735,6 @@ conversation_entries() {
     for title in "${titles[@]}"; do
         ((${#title} > title_width)) && title_width=${#title}
     done
-    ((title_width > 60)) && title_width=60
 
     local i padded
     for i in "${!records[@]}"; do
@@ -520,8 +811,9 @@ resume_conversation() {
     # Claude started in the same pane is not taken for this conversation.
     pane_id=$(tmux_open_session_with_command "$session_name" "$session_root" "$cwd" \
         "$(worktree_window_name "$repo_root" claude)" \
-        "$(claude_command) --resume $id; tmux set-option -p -u @claude_session_id") || return 1
-    tmux set-option -p -t "$pane_id" @claude_session_id "$id"
+        "$(agent_cmd claude) --resume $id; tmux set-option -p -u @agent_session_id") || return 1
+    tmux set-option -p -t "$pane_id" @agent_name claude
+    tmux set-option -p -t "$pane_id" @agent_session_id "$id"
     switch_to_pane "$pane_id"
 }
 
@@ -532,6 +824,8 @@ resume_conversation() {
 delete_conversation() {
     local file=$1
     local projects_dir id
+    # fzf's execute leaves the previous output on the terminal.
+    printf '\033[H\033[2J'
     projects_dir=$(claude_projects_dir)
     id=$(basename "$file" .jsonl)
     # Only act on a conversation file of the projects directory, named after
@@ -542,10 +836,23 @@ delete_conversation() {
         return 1
     fi
 
-    local cwd stamp title pane
-    IFS="$SEP" read -r _ cwd stamp _ title pane <<<"$(conversation_record "$file")"
-    if [[ -n $pane ]]; then
-        echo "\"$title\" is running: close it before deleting it."
+    local line cwd="" stamp title pane i live=""
+    load_conversations
+    for line in "${CONV_LINES[@]}"; do
+        [[ ${line%%"$SEP"*} == "$file" ]] || continue
+        IFS="$SEP" read -r _ cwd stamp _ title pane <<<"$line"
+        break
+    done
+    # Live: matched to a running pane, or a Claude pane runs in the same
+    # directory without being known to run another conversation (its title
+    # may not match yet, e.g. right after the first prompt).
+    [[ -n $pane ]] && live=1
+    for i in "${!CLAUDE_PANE_IDS[@]}"; do
+        [[ ${CLAUDE_PANE_PATHS[i]} == "$cwd" && -z ${CLAUDE_PANE_SESSION_IDS[i]} ]] && live=1
+    done
+    if [[ -n $live ]]; then
+        echo "\"$title\" may be live: a Claude session is running in ${cwd/#"$HOME"/\~}."
+        echo "Live conversations cannot be deleted: close that session first."
         read -rsn1 -p "Press any key to continue"
         return 1
     fi
@@ -584,35 +891,25 @@ history_session() {
     resume_conversation "${selection%%$'\t'*}"
 }
 
-# Start Claude at the workspace or group level, to work across all the
-# projects below it.
-study_session() {
-    local selected path session_name
-    selected=$(select_workspace_or_group "$workspace_dir")
-    [ -z "$selected" ] && return 1
-    path="$workspace_dir/$selected"
-    session_name=$(project_session_name "$selected")
-
-    local pane_id
-    pane_id=$(tmux_open_session_with_command "$session_name" "$path" "$path" claude "$(claude_command)") || return 1
-    switch_to_pane "$pane_id"
-}
+# ---------------------------------------------------------------------------
 
 main() {
-    local self_quoted
+    local self_quoted claude_keys=""
     self_quoted=$(printf '%q' "$self")
+    has_agent claude && claude_keys=",ctrl-o,ctrl-f"
     while true; do
         local entries header output status key selection id
         entries=$(list_entries)
-        header="enter/double-click: switch | ctrl-r: rename | ctrl-o: resume"$'\n'"ctrl-n: new in project | ctrl-w: new in worktree | ctrl-s: study"$'\n'"ctrl-f: search all past conversations"
+        header="enter/double-click: switch | ctrl-r: rename"$'\n'"ctrl-n: new in project | ctrl-w: new in worktree | ctrl-s: study"
+        [[ -n $claude_keys ]] && header+=$'\n'"ctrl-o: resume Claude | ctrl-f: search past Claude conversations"
         if [[ $(head -n1 <<<"$entries") != %* ]]; then
-            header="No Claude sessions running"$'\n'"$header"
+            header="No agent sessions running"$'\n'"$header"
         fi
 
         output=$(fzf <<<"$entries" \
             --delimiter=$'\t' --with-nth=2.. --layout=reverse \
-            --prompt="Claude> " --header="$header" \
-            --expect=ctrl-r,ctrl-n,ctrl-w,ctrl-o,ctrl-s,ctrl-f \
+            --prompt="Agent> " --header="$header" \
+            --expect="ctrl-r,ctrl-n,ctrl-w,ctrl-s$claude_keys" \
             --with-shell='bash -c' \
             --preview="$self_quoted --preview {1}" \
             --preview-window='right,40%,follow' \
@@ -628,8 +925,8 @@ main() {
         case "$key" in
         ctrl-n) id=$ACTION_NEW_PROJECT ;;
         ctrl-w) id=$ACTION_NEW_WORKTREE ;;
-        ctrl-o) id=$ACTION_RESUME ;;
         ctrl-s) id=$ACTION_STUDY ;;
+        ctrl-o) id=$ACTION_RESUME ;;
         ctrl-f) id=$ACTION_HISTORY ;;
         ctrl-r)
             [[ $id == %* ]] && rename_session "$id"
@@ -641,8 +938,8 @@ main() {
         %*) switch_to_pane "$id" && exit 0 ;;
         "$ACTION_NEW_PROJECT") new_project_session && exit 0 ;;
         "$ACTION_NEW_WORKTREE") new_worktree_session && exit 0 ;;
-        "$ACTION_RESUME") resume_session && exit 0 ;;
         "$ACTION_STUDY") study_session && exit 0 ;;
+        "$ACTION_RESUME") resume_session && exit 0 ;;
         "$ACTION_HISTORY") history_session && exit 0 ;;
         *) exit 0 ;;
         esac
