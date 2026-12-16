@@ -17,13 +17,8 @@ main() {
     [ -z "$selected_project" ] && exit 1
 
     # Open project
-    absolute_project_path="$workspace_dir/$selected_project"
-    if [[ ! $absolute_project_path =~ ^.*/[^/]*:[^/]*(/.*)?$ ]] && [ -d "$absolute_project_path/wt1" ]; then
-        absolute_project_path="$absolute_project_path/wt1"
-    fi
-    if [[ $absolute_project_path =~ ^.*/[^/]*:[^/]*(/.*)?$ ]]; then
-        selected_project="${selected_project//:/_}"
-    fi
+    absolute_project_path=$(project_path "$workspace_dir" "$selected_project")
+    selected_project=$(project_session_name "$selected_project")
     [ -z "${TMUX}" ] && tmux attach-session -t "$selected_project" && exit 0
     tmux_open_session "$selected_project" "$absolute_project_path"
 }

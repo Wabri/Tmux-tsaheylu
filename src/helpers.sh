@@ -72,3 +72,23 @@ apply_template() {
     done
     echo "$selected_template" >> .template.tsaheylu
 }
+
+# Resolve the directory to open for a project selected with select_project:
+# worktree-enabled projects are opened in their first worktree (wt1). Paths
+# containing ':' are always treated as non worktree projects (issue #41).
+project_path() {
+    local workspace_dir=$1
+    local selected_project=$2
+    local absolute_project_path="$workspace_dir/$selected_project"
+    if [[ ! $absolute_project_path =~ ^.*/[^/]*:[^/]*(/.*)?$ ]] && [ -d "$absolute_project_path/wt1" ]; then
+        absolute_project_path="$absolute_project_path/wt1"
+    fi
+    echo "$absolute_project_path"
+}
+
+# Name of the tmux session used for a project selected with select_project
+# (tmux does not allow ':' in session names).
+project_session_name() {
+    local selected_project=$1
+    echo "${selected_project//:/_}"
+}
