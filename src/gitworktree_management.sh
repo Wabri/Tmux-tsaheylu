@@ -2,24 +2,32 @@
 
 source "$(dirname "$0")/helpers.sh"
 
-# move to the current window to do management
-cd "$(tmux display-message -p -F "#{pane_current_path}")" || exit 1
+# This script can also be sourced (e.g. by claude_sessions.sh) to reuse its
+# worktree functions: in that case the caller sets workspace_dir,
+# worktree_abilitate and template_dir, moves into the worktree to manage and
+# can set worktree_window_session (session where new worktree windows are
+# opened, default: the current one) and worktree_window_command (command
+# started in new worktree windows).
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    # move to the current window to do management
+    cd "$(tmux display-message -p -F "#{pane_current_path}")" || exit 1
 
-# check if is a git repository
-if ! git status >/dev/null 2>&1; then
-    echo 'Not a git repository'
-    exit 1
+    # check if is a git repository
+    if ! git status >/dev/null 2>&1; then
+        echo 'Not a git repository'
+        exit 1
+    fi
+
+    if [[ "${1-}" =~ ^-*h(elp)?$ ]]; then
+        echo 'Usage: ./gitworktree_management.sh workspace_dir worktree_abilitate
+        '
+        exit
+    fi
+
+    workspace_dir=$1
+    worktree_abilitate=$2
+    template_dir=$3
 fi
-
-if [[ "${1-}" =~ ^-*h(elp)?$ ]]; then
-    echo 'Usage: ./gitworktree_management.sh workspace_dir worktree_abilitate
-    '
-    exit
-fi
-
-workspace_dir=$1
-worktree_abilitate=$2
-template_dir=$3
 
 select_in_list() {
     local prompt=$1
@@ -105,7 +113,15 @@ add_new_worktree() {
         done <"$absolute_path/.template.tsaheylu"
         cp "$absolute_path/.template.tsaheylu" .
     )
-    tmux new-window -n "wt$current_worktree_number:$branch" -c "$new_worktree_path"
+    local target=()
+    [[ -n ${worktree_window_session-} ]] && target=(-t "=$worktree_window_session:")
+    local pane_id
+    pane_id=$(tmux new-window -P -F '#{pane_id}' "${target[@]}" -n "wt$current_worktree_number:$branch" -c "$new_worktree_path")
+    if [[ -n ${worktree_window_command-} && -n $pane_id ]]; then
+        tmux send-keys -t "$pane_id" -l -- "$worktree_window_command"
+        tmux send-keys -t "$pane_id" Enter
+    fi
+    [[ -n ${worktree_window_session-} && -n $pane_id ]] && tmux switch-client -t "$pane_id"
 }
 
 move_to_worktree_window() {
@@ -315,4 +331,6 @@ main() {
     exit 1
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi
