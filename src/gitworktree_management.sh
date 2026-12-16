@@ -103,7 +103,9 @@ add_new_worktree() {
     done <<<"$(git worktree list)"
     local absolute_path
     absolute_path=$(pwd)
-    new_worktree_path="${absolute_path/$(basename "$(pwd)")/}/wt$current_worktree_number"
+    # Sibling of the current worktree: a pattern substitution of its name
+    # would also hit a parent directory containing it (e.g. ~/wt1-backup/...).
+    new_worktree_path="$(dirname "$absolute_path")/wt$current_worktree_number"
     if ! git worktree add "$new_worktree_path" "$branch"; then
         echo "[Error] The worktree for $branch could not be created"
         read -rsn1 -p "Press any key to continue"

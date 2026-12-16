@@ -86,7 +86,7 @@ main() {
     # Open project in the dedicated session
     session_name="$workspace_dir/$selected_project"
     [[ $worktree_abilitate == "true" ]] && session_name="$session_name/wt1"
-    tmux_open_session "$selected_project" "$session_name"
+    tmux_open_session "$(project_session_name "$selected_project")" "$session_name"
 }
 
 main "$@"
