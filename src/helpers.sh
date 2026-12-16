@@ -13,6 +13,16 @@ get_tmux_option() {
 	fi
 }
 
+# Remove the trailing slashes of a directory ("~/Workspaces/" and
+# "~/Workspaces" must behave the same), keeping "/" as is.
+normalize_dir() {
+    local dir=$1
+    while [[ $dir == */ && $dir != / ]]; do
+        dir=${dir%/}
+    done
+    echo "$dir"
+}
+
 tmux_open_session() {
     local project_name=$1
     local project_path=$2
