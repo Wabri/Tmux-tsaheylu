@@ -2,12 +2,15 @@
 
 source "$(dirname "$0")/helpers.sh"
 
-# This script can also be sourced (e.g. by claude_sessions.sh) to reuse its
+# This script can also be sourced (e.g. by agent_sessions.sh) to reuse its
 # worktree functions: in that case the caller sets workspace_dir,
 # worktree_abilitate and template_dir, moves into the worktree to manage and
 # can set worktree_window_session (session where new worktree windows are
 # opened, default: the current one) and worktree_window_command (command
-# started in new worktree windows).
+# started in new worktree windows). add_new_worktree sets
+# worktree_window_pane to the pane of the window it opened; when the branch
+# already has a worktree and the user moves there, add_action returns 2 with
+# its path in worktree_existing_path.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     # move to the current window to do management
     cd "$(tmux display-message -p -F "#{pane_current_path}")" || exit 1
@@ -123,6 +126,7 @@ add_new_worktree() {
     [[ -n ${worktree_window_session-} ]] && target=(-t "=$worktree_window_session:")
     local pane_id
     pane_id=$(tmux new-window -P -F '#{pane_id}' "${target[@]}" -n "wt$current_worktree_number:$branch" -c "$new_worktree_path")
+    worktree_window_pane=$pane_id
     if [[ -n ${worktree_window_command-} && -n $pane_id ]]; then
         tmux send-keys -t "$pane_id" -l -- "$worktree_window_command"
         tmux send-keys -t "$pane_id" Enter
@@ -223,6 +227,14 @@ add_action() {
             echo "Already a worktree"
             read -rp "Do you want to move on that worktree? [y/N] " selected
             if [[ $selected == "y" ]]; then
+                # Sourced with a window command (e.g. agent_sessions.sh): let
+                # the caller start its command in that worktree.
+                if [[ -n ${worktree_window_command-} ]]; then
+                    worktree_existing_path=$(git worktree list --porcelain | awk -v b="branch refs/heads/$branch" '
+                        /^worktree / { path = substr($0, 10) }
+                        $0 == b { print path; exit }')
+                    return 2
+                fi
                 move_to_worktree_window "$branch"
                 exit 1
             fi
