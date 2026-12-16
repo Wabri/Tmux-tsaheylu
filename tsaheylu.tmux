@@ -23,7 +23,9 @@ bind_worktree_management=$(get_tmux_option "@bind_worktree_management" "g")
 bind_new_project=$(get_tmux_option "@bind_new_project" "N")
 bind_template_selection=$(get_tmux_option "@bind_template_selection" "T")
 
-if [[ "$(tmux -V)" > "tmux 3.2" ]]; then
+# display-popup exists since tmux 3.2: ask tmux instead of comparing version
+# strings ("tmux 3.10" sorts before "tmux 3.2").
+if tmux list-commands display-popup >/dev/null 2>&1; then
   command=(display-popup -E)
 else
   command=(split-window)
