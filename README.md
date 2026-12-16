@@ -238,7 +238,7 @@ Available when `claude` is in `@agents`. Those are the steps:
 - Press `ctrl-f` (or select `+ Search all past Claude conversations`)
 - Type to fuzzy search across date, title, directory and branch of every conversation saved on this machine (newest first, the preview shows its last messages)
 - `enter` => resume it
-- `ctrl-d` => delete it (asks for confirmation; live conversations cannot be deleted: a warning is shown when a Claude session runs in the conversation's directory)
+- `ctrl-d` => delete it (asks for confirmation; live conversations cannot be deleted: a warning is shown when a running Claude Code process reports it as its session, or when a Claude pane runs in the conversation's directory without such a record, e.g. with older Claude Code versions)
 
 The conversation is resumed with `--resume <id>` in its original directory, inside the session it belongs to: the project session for a project or worktree (window `wtN:<branch>`), the workspace or group session for a [study](#study-a-whole-workspace-or-group) conversation, otherwise a session named after the directory. Conversations marked with `●` are already running: `enter` jumps to them instead.
 

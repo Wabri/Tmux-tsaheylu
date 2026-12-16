@@ -817,6 +817,42 @@ resume_conversation() {
     switch_to_pane "$pane_id"
 }
 
+# The running Claude Code processes, read from the sessions/<pid>.json files
+# Claude Code keeps while running (removed on exit): one "session id<SEP>
+# tmux pane id" line each, the pane empty when not run in tmux. A file is
+# trusted only while its process is alive and, where /proc is available,
+# started at the recorded procStart, so a leftover file whose pid was reused
+# is ignored. Fails, so that callers fall back to a coarser check, when the
+# directory does not exist (Claude Code too old to write it) or the file of
+# a running process has no readable session id (being rewritten, or its
+# format changed).
+# NB: this is Claude Code's internal format, not a documented interface.
+running_claude_sessions() {
+    local dir file pid json start stat session pane
+    local q='"[[:space:]]*:[[:space:]]*"'
+    dir="$(dirname "$(claude_projects_dir)")/sessions"
+    [ -d "$dir" ] || return 1
+    for file in "$dir"/*.json; do
+        [ -f "$file" ] || continue
+        pid=${file##*/}
+        pid=${pid%.json}
+        [[ $pid =~ ^[0-9]+$ ]] || continue
+        kill -0 "$pid" 2>/dev/null || continue
+        json=$(cat -- "$file" 2>/dev/null) || continue
+        if [[ $json =~ \"procStart${q}([0-9]+)\" ]] && start=${BASH_REMATCH[1]} &&
+            stat=$(cat "/proc/$pid/stat" 2>/dev/null); then
+            read -ra stat <<<"${stat##*) }"
+            [[ ${stat[19]} == "$start" ]] || continue
+        fi
+        [[ $json =~ \"sessionId${q}([0-9a-fA-F-]+)\" ]] || return 1
+        session=${BASH_REMATCH[1]}
+        pane=""
+        [[ $json =~ \"tmux${q}[^\"]*(%[0-9]+)\" ]] && pane=${BASH_REMATCH[1]}
+        printf '%s%s%s\n' "$session" "$SEP" "$pane"
+    done
+    return 0
+}
+
 # Delete a saved conversation: its transcript plus the data Claude Code keeps
 # under the same session id (subagent transcripts and tool results, file
 # history used to rewind edits, session environment). Asks for confirmation
@@ -836,19 +872,36 @@ delete_conversation() {
         return 1
     fi
 
-    local line cwd="" stamp title pane i live=""
+    local line cwd="" stamp title pane i live="" sessions session session_pane
     load_conversations
     for line in "${CONV_LINES[@]}"; do
         [[ ${line%%"$SEP"*} == "$file" ]] || continue
         IFS="$SEP" read -r _ cwd stamp _ title pane <<<"$line"
         break
     done
-    # Live: matched to a running pane, or a Claude pane runs in the same
-    # directory without being known to run another conversation (its title
-    # may not match yet, e.g. right after the first prompt).
+    # Refuse files list_conversations could not read (no cwd yet, or gone
+    # since fzf listed them): nothing can be said about them.
+    if [[ -z $cwd ]]; then
+        echo "Cannot read this conversation (no working directory recorded yet): $file"
+        read -rsn1 -p "Press any key to continue"
+        return 1
+    fi
+    # Live: matched to a running pane, or run by a Claude process, anywhere,
+    # that reports this session id. A Claude pane with no such process (or
+    # all of them, without that information) may run any conversation of
+    # its directory it is not known to run another one (its title may not
+    # match yet), so those conversations are refused too.
     [[ -n $pane ]] && live=1
+    local -A covered=()
+    if sessions=$(running_claude_sessions); then
+        while IFS="$SEP" read -r session session_pane; do
+            [[ $session == "$id" ]] && live=1
+            [[ -n $session_pane ]] && covered[$session_pane]=1
+        done <<<"$sessions"
+    fi
     for i in "${!CLAUDE_PANE_IDS[@]}"; do
-        [[ ${CLAUDE_PANE_PATHS[i]} == "$cwd" && -z ${CLAUDE_PANE_SESSION_IDS[i]} ]] && live=1
+        [[ ${CLAUDE_PANE_PATHS[i]} == "$cwd" && -z ${CLAUDE_PANE_SESSION_IDS[i]} &&
+            -z ${covered[${CLAUDE_PANE_IDS[i]}]-} ]] && live=1
     done
     if [[ -n $live ]]; then
         echo "\"$title\" may be live: a Claude session is running in ${cwd/#"$HOME"/\~}."
