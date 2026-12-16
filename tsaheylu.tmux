@@ -12,6 +12,9 @@ template_dir=$(get_tmux_option "@template_dir" "$HOME/Templates/Tmux-Tsaheylu")
 # passed on to the scripts, where "~" would otherwise be treated as literal.
 workspace_dir="${workspace_dir/#\~/$HOME}"
 template_dir="${template_dir/#\~/$HOME}"
+# A trailing slash would break the path matching done by the scripts.
+workspace_dir=$(normalize_dir "$workspace_dir")
+template_dir=$(normalize_dir "$template_dir")
 
 # binding options
 bind_open_project=$(get_tmux_option "@bind_open_project" "W")
