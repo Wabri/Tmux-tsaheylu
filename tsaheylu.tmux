@@ -27,17 +27,15 @@ bind_agent_sessions=$(get_tmux_option "@bind_agent_sessions" "a")
 # display-popup exists since tmux 3.2: ask tmux instead of comparing version
 # strings ("tmux 3.10" sorts before "tmux 3.2").
 if tmux list-commands display-popup >/dev/null 2>&1; then
-  command=(display-popup -E)
-  # Bigger popup for the session list and its live preview
-  agent_popup=(display-popup -E -w 90% -h 85%)
+  # Big enough for the menus' list and preview
+  command=(display-popup -E -w 90% -h 85%)
 else
   command=(split-window)
-  agent_popup=(split-window)
 fi
 
-tmux bind-key "$bind_open_project" "${command[@]}" "$CURRENT_DIR/src/open_project.sh $workspace_dir $worktree_abilitate $template_dir"
-tmux bind-key "$bind_cloning_project" "${command[@]}" "$CURRENT_DIR/src/cloning_project.sh $workspace_dir $worktree_abilitate $template_dir"
+tmux bind-key "$bind_open_project" "${command[@]}" "$CURRENT_DIR/src/projects.sh $workspace_dir $worktree_abilitate $template_dir"
+tmux bind-key "$bind_cloning_project" "${command[@]}" "$CURRENT_DIR/src/projects.sh $workspace_dir $worktree_abilitate $template_dir clone"
 tmux bind-key "$bind_worktree_management" "${command[@]}" "$CURRENT_DIR/src/gitworktree_management.sh $workspace_dir $worktree_abilitate $template_dir"
-tmux bind-key "$bind_new_project" "${command[@]}" "$CURRENT_DIR/src/new_project.sh $workspace_dir $worktree_abilitate $template_dir"
+tmux bind-key "$bind_new_project" "${command[@]}" "$CURRENT_DIR/src/projects.sh $workspace_dir $worktree_abilitate $template_dir new"
 tmux bind-key "$bind_template_selection" "${command[@]}" "$CURRENT_DIR/src/apply-template.sh $workspace_dir $worktree_abilitate $template_dir"
-tmux bind-key "$bind_agent_sessions" "${agent_popup[@]}" "$CURRENT_DIR/src/agent_sessions.sh $workspace_dir $worktree_abilitate $template_dir"
+tmux bind-key "$bind_agent_sessions" "${command[@]}" "$CURRENT_DIR/src/agent_sessions.sh $workspace_dir $worktree_abilitate $template_dir"

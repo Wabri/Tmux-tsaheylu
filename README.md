@@ -12,98 +12,58 @@ You can find the explanation of the name in the foot of this readme => <a href="
 
 ## :sparkles: Features
 
-### :rocket: Open Project
+Every menu opens in a popup with the list on the left and a preview of the selected entry on the right; the keys are shown in its header. Type to fuzzy search, `esc` to close.
 
-In the gif you can see the open_project feature in action:
+### :rocket: Projects
 
-![open_project.gif](resources/open_project.gif)
+- `prefix`–`W` => open the projects menu
 
-Those are the steps:
+Each project of the workspaces bucket (`workspace/group/project`) is listed with:
 
-- `prefix`–`W` => open the project selection
-- Select a project in the workspaces
-- Open a session with the name of project in the correct path
+- `●` when its tmux session is already open
+- the branch checked out and, for worktree projects, how many worktrees it has
 
-When a project is selected, tsaheylu create, if not already exists, a session with name `workspace/group/project` that we have selected and set the directory of the window with that path.
+The preview shows its `git status`, last commits and worktrees.
+
+| Key | Action |
+| --- | --- |
+| `enter` | open the project: switch to its session, creating it if needed |
+| `ctrl-n` (or `+ New project`) | create a project: type its name, pick the workspace/group |
+| `ctrl-g` (or `+ Clone a git repository`) | clone a project: paste the url, pick the workspace/group |
+
+The session of a project is named `workspace/group/project` and starts in the project directory (in its `wt1` worktree when [worktrees](#rocket-worktrees) are enabled).
+
+When picking the workspace/group of a new or cloned project, type a name that does not exist yet (e.g. `Github-Org/new-team`) and press `ctrl-y` (or `enter` when nothing matches) to create it. A new project has git initialized without any remote; both new and cloned projects get the `default` [template](#rocket-templates). If the clone fails nothing is left behind.
+
+`prefix`–`N` and `prefix`–`G` run the new project and clone actions directly, without the list.
 
 ***Note: after the issue [#41](https://github.com/Wabri/Tmux-tsaheylu/issues/41) all the path containing : will be threated as a non worktree project***
 
-### :rocket: New Project
+### :rocket: Worktrees
 
-![new.gif](resources/new.gif)
+- `prefix`–`g` => open the worktrees menu of the repository of the current pane
 
-Those are the steps:
+Each worktree is listed with its directory (`wtN`) and branch, `●` when a window of the session is in it, `*` when it has uncommitted changes and `(current)` for the one of the current pane. The preview shows its `git status` and last commits.
 
-- `prefix`–`N` => open the type the name popup
-- Type the name of the project
-- Select a workspace (it is possible to create a new one)
-- Select a group of the workspace (it is possible to create a new one)
+| Key | Action |
+| --- | --- |
+| `enter` | go to the worktree: its window, or a new one named `wtN:branch` |
+| `ctrl-a` (or `+ Add a worktree`) | add a worktree: pick a branch, local or remote (the preview shows its log), or type the name of a new one and press `ctrl-y` (or `enter` when nothing matches) to create it from the current branch |
+| `ctrl-d` | remove the worktree, then close the panes still in it and optionally delete its branch |
 
-The project newly created have the git initialization already done without any remote.
+A new worktree goes in the first free `wtN` directory next to the current one, gets the templates of the current worktree and opens in a new window. Picking a branch that already has a worktree (`●` in the branch list) goes there instead.
 
-### :rocket: Clone a project
+Removing asks for confirmation, and again before forcing the removal of a worktree with uncommitted changes (they are lost) or deleting a branch that is not fully merged. The current worktree and the main one cannot be removed.
 
-![cloning_project.gif](resources/cloning_project.gif)
-
-Those are the steps:
-
-- `prefix`–`G` => open the cloning popup
-- Paste the url
-- Select a workspace (it is possible to create a new one)
-- Select a group of the workspace (it is possible to create a new one)
-
-After those selection the project will be clone as expected and once the project is correctly cloned than create a new session with the same rules used for [open project](#rocket-open-project).
-
-### :rocket: Manage gitworktree
-
-#### Add feature
-
-![add.gif](resources/add.gif)
-
-Those are the steps:
-
-- `prefix`–`g` => open the worktree manager
-- Type `add` => create a new worktree
-- Select the branch to checkout into that worktree
-
-After that last step a new worktree will be open and tmux move into it.
-
-#### List and move features
-
-![listandmove.gif](resources/listandmove.gif)
-
-Those are the steps:
-
-- `prefix`–`g` => open the worktree manager
-- Type `list` => list all the worktree active
-- Type `y` to do something else
-- Type `move` => move to an active worktree
-
-#### Remove feature
-
-![remove.gif](resources/remove.gif)
-
-Those are the steps:
-
-- `prefix`–`g` => open the worktree manager
-- Type `remove` => remove an existing worktree
-- Select the worktree to remove
-- Confirm the action with `y` => remove worktree and directory used for it
-
-### :rocket: Manage templates
+### :rocket: Templates
 
 A template is a directory with files that are needed to be apply.
 
-![template.gif](resources/template.gif)
+- `prefix`–`T` => open the templates menu for the directory of the current pane
 
-Those are the steps:
+Templates already applied there are marked with `●`; the preview shows the files of the selected template and the file each one is appended to. `enter` applies it: every file is appended to the file with the same name in the current directory (created if missing), below the extended example:
 
-- `prefix`–`T` => open the template manager
-- Type `golang` => search the golang template
-- Apply the template
-  - In these case my template have only 1 change to apply
-  - Every changes will append the files if the file already exists, below the extended example:
-    ![template.gif](resources/template2.gif)
+![template.gif](resources/template2.gif)
 
 By default the directory where the template must be is `~/Templates/Tmux-Tsaheylu`, for example in my case I have those:
 
@@ -119,9 +79,9 @@ By default the directory where the template must be is `~/Templates/Tmux-Tsaheyl
 
 When a template is added the file `.template.tsaheylu` is update with the name of the template in order to keep track of every template used in the project.
 
-NB: When a new [Worktree](#rocket-manage-gitworktree) is created all the template found in the worktree will be apply to the new one.
+NB: When a new [worktree](#rocket-worktrees) is created all the template found in the worktree will be apply to the new one.
 
-NB2: Whenever a new [Clone](#rocket-clone-a-project) is done the default template is apply.
+NB2: Whenever a new project is [created or cloned](#rocket-projects) the default template is apply.
 
 ### :rocket: Manage AI agent sessions
 
@@ -187,7 +147,7 @@ Those are the steps:
 - Select a project in the workspaces
 - Type a session name, or leave it empty
 
-The project session is opened (or created) with the same rules used for [open project](#rocket-open-project) and the agent is started there: in the first window when the session is new, otherwise in a new window.
+The project session is opened (or created) with the same rules used for [open a project](#rocket-projects) and the agent is started there: in the first window when the session is new, otherwise in a new window.
 The session name is passed to the agent with its `name_flag` (e.g. `claude -n '<name>'`) and used for the window name and `@agent_label`.
 
 #### New session in a worktree
@@ -198,7 +158,7 @@ Those are the steps:
 - Press `ctrl-w` (or select `+ New agent session in a git worktree`)
 - Select the agent (skipped when only one is configured)
 - Select a project in the workspaces
-- Select one of its worktrees, or `+ Create a new worktree` to create one as in the [worktree add feature](#add-feature)
+- Select one of its worktrees, or `+ Create a new worktree` to create one as with `ctrl-a` in the [worktrees menu](#rocket-worktrees)
 - Type a session name, or leave it empty
 
 The agent is started in the worktree, in a window named `wtN:<branch>` (`wtN:<name>` with a session name).
@@ -256,9 +216,11 @@ The default configuration:
 set -g @workspace_dir '~/Workspaces'                # Set the workspaces bucket
 set -g @template_dir '~/Templates/Tmux-Tsaheylu'    # Set the templates bucket
 set -g @worktree_abilitate 'true'                   # Abilitate or not the worktree (true|false)
-set -g @bind_open_project 'W'                       # Change binding of [open project](#rocket-open-project)
-set -g @bind_cloning_project 'G'                    # Change binding of [cloning project](#rocket-clone_a_project)
-set -g @bind_template_selection 'T'                 # Change binding of [manage template](#rocket-manage-templates)
+set -g @bind_open_project 'W'                       # Change binding of the [projects menu](#rocket-projects)
+set -g @bind_new_project 'N'                        # Change binding of the projects menu on its new project action
+set -g @bind_cloning_project 'G'                    # Change binding of the projects menu on its clone action
+set -g @bind_worktree_management 'g'                # Change binding of the [worktrees menu](#rocket-worktrees)
+set -g @bind_template_selection 'T'                 # Change binding of the [templates menu](#rocket-templates)
 set -g @bind_agent_sessions 'a'                     # Change binding of [manage AI agent sessions](#rocket-manage-ai-agent-sessions)
 set -g @agents 'claude'                             # Agents managed by the sessions popup (see [agents](#agents))
 ```

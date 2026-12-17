@@ -77,21 +77,7 @@ select_workspace_or_group() {
     ) | fzf --prompt="Workspace or group> "
 }
 
-is_project_exists() {
-    local workspace=$1
-    local group=$2
-    local project=$3
-    if [ -d "$workspace/$group/$project" ]; then
-        echo true
-    else
-        echo false
-    fi
-}
 
-select_template() {
-    local template_dir=$1
-    ( cd "$template_dir" 2>/dev/null && command ls -d -- * 2>/dev/null ) | fzf
-}
 
 apply_template() {
     local absolute_template_path=$1
@@ -219,4 +205,82 @@ session_for_path() {
         project_session_name "$relative"
         echo "$path"
     fi
+}
+
+# ---------------------------------------------------------------------------
+# Menus
+# ---------------------------------------------------------------------------
+
+# Show a message and wait for a key, so it can be read before the popup
+# closes or the menu comes back. Writes to stderr, like read's prompts, so
+# it also shows from functions whose output is captured.
+pause() {
+    [[ -n ${1-} ]] && echo "$1" >&2
+    read -rsn1 -p "Press any key to continue"
+    echo >&2
+}
+
+# Ask a yes/no question, "no" by default.
+confirm() {
+    local answer
+    read -rp "$1 [y/N] " answer
+    [[ $answer == "y" || $answer == "Y" ]]
+}
+
+# Branch checked out in a git directory, read from its HEAD file without
+# starting git (the project list shows it for every project). Empty when
+# not a git repository; "(detached)" for a detached HEAD.
+git_head_branch() {
+    local dir=$1
+    local git_dir=$dir/.git head
+    if [ -f "$git_dir" ]; then
+        # A linked worktree: ".git" is a file pointing to its git directory.
+        read -r head <"$git_dir" || return 0
+        git_dir=${head#gitdir: }
+        [[ $git_dir == /* ]] || git_dir=$dir/$git_dir
+    fi
+    [ -f "$git_dir/HEAD" ] || return 0
+    read -r head <"$git_dir/HEAD" || return 0
+    if [[ $head == "ref: refs/heads/"* ]]; then
+        echo "${head#ref: refs/heads/}"
+    else
+        echo "(detached)"
+    fi
+}
+
+# Pick the workspace/group a new project goes in, creating it when the typed
+# name does not exist yet (e.g. "Github-Org/new-team"). Prints it.
+select_destination() {
+    local workspace_dir=$1
+    local header=$2
+    local output query key selection
+    output=$(
+        cd "$workspace_dir" 2>/dev/null || exit
+        for dir in */*/; do
+            [ -d "$dir" ] && echo "${dir%/}"
+        done | LC_ALL=C sort |
+            fzf --layout=reverse --print-query --expect=ctrl-y \
+                --prompt="Workspace/group> " \
+                --header="$header"$'\n'"enter: select | type workspace/group + ctrl-y: create it" \
+                --preview='command ls -1 -- {}' --preview-window='right,40%'
+    )
+    # 1: no match (the query may name a new one), 130: cancelled.
+    (($? == 130)) && return 1
+    {
+        read -r query
+        read -r key
+        read -r selection
+    } <<<"$output"
+    if [[ $key == "ctrl-y" || -z $selection ]]; then
+        selection=$query
+        if [[ ! $selection =~ ^[^/.][^/]*/[^/.][^/]*$ ]]; then
+            [[ -n $selection ]] && pause "\"$selection\" is not a workspace/group name (e.g. Github-Org/team)."
+            return 1
+        fi
+        if [ ! -d "$workspace_dir/$selection" ]; then
+            confirm "Create $selection?" || return 1
+            mkdir -p -- "$workspace_dir/$selection" || return 1
+        fi
+    fi
+    echo "$selection"
 }

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 
 source "$(dirname "$0")/helpers.sh"
-# Reuse the worktree creation logic (add_action/add_new_worktree). It must be
-# sourced before main is defined below, so that its "do something else?"
-# prompts come back to this menu.
+# Reuse the worktree creation logic (add_action/add_new_worktree); its other
+# functions are prefixed with wt_ so they do not clash with the ones below.
 source "$(dirname "$0")/gitworktree_management.sh"
 
 if [[ "${1-}" =~ ^-*h(elp)?$ ]]; then
