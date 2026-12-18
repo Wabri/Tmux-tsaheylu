@@ -35,7 +35,7 @@ The session of a project is named `workspace/group/project` and starts in the pr
 
 When picking the workspace/group of a new or cloned project, type a name that does not exist yet (e.g. `Github-Org/new-team`) and press `ctrl-y` (or `enter` when nothing matches) to create it. A new project has git initialized without any remote; both new and cloned projects get the `default` [template](#rocket-templates). If the clone fails nothing is left behind.
 
-`prefix`–`N` and `prefix`–`G` run the new project and clone actions directly, without the list.
+`prefix`–`G` runs the clone action directly, without the list.
 
 ***Note: after the issue [#41](https://github.com/Wabri/Tmux-tsaheylu/issues/41) all the path containing : will be threated as a non worktree project***
 
@@ -217,7 +217,6 @@ set -g @workspace_dir '~/Workspaces'                # Set the workspaces bucket
 set -g @template_dir '~/Templates/Tmux-Tsaheylu'    # Set the templates bucket
 set -g @worktree_abilitate 'true'                   # Abilitate or not the worktree (true|false)
 set -g @bind_open_project 'W'                       # Change binding of the [projects menu](#rocket-projects)
-set -g @bind_new_project 'N'                        # Change binding of the projects menu on its new project action
 set -g @bind_cloning_project 'G'                    # Change binding of the projects menu on its clone action
 set -g @bind_worktree_management 'g'                # Change binding of the [worktrees menu](#rocket-worktrees)
 set -g @bind_template_selection 'T'                 # Change binding of the [templates menu](#rocket-templates)

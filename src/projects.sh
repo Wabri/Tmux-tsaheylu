@@ -3,7 +3,7 @@
 source "$(dirname "$0")/helpers.sh"
 
 if [[ "${1-}" =~ ^-*h(elp)?$ ]]; then
-    echo 'Usage: ./projects.sh workspace_dir worktree_abilitate template_dir [new|clone]
+    echo 'Usage: ./projects.sh workspace_dir worktree_abilitate template_dir [clone]
     '
     exit
 fi
@@ -192,7 +192,6 @@ main() {
     self_quoted=$(printf '%q' "$self")
 
     case "$start_action" in
-    new) new_project; exit ;;
     clone) clone_repository; exit ;;
     esac
 
