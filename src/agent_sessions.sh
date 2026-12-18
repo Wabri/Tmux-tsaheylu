@@ -353,6 +353,9 @@ rename_session() {
     label=$(tmux display-message -p -t "$pane_id" '#{@agent_label}')
     agent=$(tmux display-message -p -t "$pane_id" '#{@agent_name}')
     IFS="$SEP" read -r glyph topic <<<"$(split_title "$title")"
+    # Without the agent's own prefix ("OC | "), which would end up in the
+    # session title when it is renamed natively.
+    [[ -n $agent ]] && history_supports pane_topic "$agent" && topic=$(history_call pane_topic "$agent" "$topic")
 
     local new_label
     read -rep "New name for '${label:-$topic}' (empty to cancel)> " -i "${label:-$topic}" new_label
@@ -601,6 +604,9 @@ study_session() {
 #                             pane is known to run it from the start
 #   create <id> <dir> <name>  create a named session with that id
 #   rename <id> <dir> <name>  rename a session natively
+#   scope <dir>               key of the sessions an agent started in that
+#                             directory can switch to (default: the
+#                             directory), see load_conversations
 # ---------------------------------------------------------------------------
 
 agent_history() {
@@ -651,6 +657,24 @@ history_agents() {
         history_backend "$id" && echo "$id"
     done < <(agent_ids)
     return 0
+}
+
+# Scope of each agent<SEP>directory, filled by session_scope.
+declare -A SESSION_SCOPES=()
+
+# Set REPLY to the scope of a directory for an agent (see the backend
+# operation scope).
+session_scope() {
+    local agent=$1 dir=$2 key
+    key=$agent$SEP$dir
+    if [[ -z ${SESSION_SCOPES[$key]+set} ]]; then
+        if history_supports scope "$agent"; then
+            SESSION_SCOPES[$key]=$(history_call scope "$agent" "$dir")
+        else
+            SESSION_SCOPES[$key]=$dir
+        fi
+    fi
+    REPLY=${SESSION_SCOPES[$key]}
 }
 
 # Id of a new session of an agent started in a directory, when its backend
@@ -975,10 +999,13 @@ opencode_create() {
 }
 
 # Rename a session, creating it first when its pane has not saved it yet
-# (a new session is saved with its first message).
+# (a new session is saved with its first message; creating an existing
+# session does nothing).
 opencode_rename() {
     local body
-    opencode_create "$@" || return 1
+    # Its status does not matter: session.update fails when there is no
+    # session to rename.
+    opencode_create "$@"
     body=$(jq -cn --arg title "$4" '{title: $title}') || return 1
     "$(opencode_bin "$1")" api session.update --param sessionID="$2" -d "$body" >/dev/null 2>&1
 }
@@ -1047,20 +1074,35 @@ opencode_delete() {
     "$(opencode_bin "$1")" session delete "$2" >/dev/null
 }
 
+# The TUI can switch to any session of its project, which spans all the
+# worktrees of a repository: the repository's git common directory, else the
+# directory itself.
+opencode_scope() {
+    local common
+    if common=$(git -C "$2" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+        printf 'git:%s\n' "$common"
+    else
+        printf 'dir:%s\n' "$2"
+    fi
+}
+
 # Pick one of the sessions of a project (shared by all its worktrees) in the
-# conversation list and resume it in the directory it was started in.
+# conversation list and resume it in the directory it was started in. The
+# project's sessions are the ones of the same scope ("opencode session list"
+# can disagree with the project the API records a session in).
 opencode_resume_picker() {
     local agent=$1
-    local selected_project path ids id filter=""
+    local selected_project path project_scope line id cwd filter=""
     selected_project=$(select_project "$workspace_dir")
     [ -z "$selected_project" ] && return 1
     path=$(project_path "$workspace_dir" "$selected_project")
-    ids=$(cd "$path" 2>/dev/null &&
-        "$(opencode_bin "$agent")" session list --format json -n 1000 2>/dev/null |
-        jq -r '.[]?.id' 2>/dev/null)
-    while IFS= read -r id; do
-        [[ -n $id ]] && filter+="$agent$SEP$id "
-    done <<<"$ids"
+    session_scope "$agent" "$path"
+    project_scope=$REPLY
+    while IFS= read -r line; do
+        IFS="$SEP" read -r _ id cwd _ <<<"$line"
+        session_scope "$agent" "$cwd"
+        [[ $REPLY == "$project_scope" || $cwd == "$path"/* ]] && filter+="$agent$SEP$id "
+    done < <(list_sessions "$agent")
     if [[ -z $filter ]]; then
         pause "No $agent sessions saved in $selected_project."
         return 1
@@ -1111,9 +1153,11 @@ load_agent_panes() {
 # arrays. tmux does not know which session a pane runs:
 # - a pane started or resumed by this script carries the session id and is
 #   matched on it, but only while that session is the most recently used
-#   one of its directory: after the agent switches to another session (e.g.
-#   Claude's /clear or /resume) that one becomes the newest and the pinned
-#   id is ignored (also while a new session is not saved yet);
+#   one of its directory (of its scope, for backends that have one): after
+#   the agent switches to another session (e.g. Claude's /clear or /resume,
+#   or OpenCode's session list, which spans the worktrees of a repository)
+#   and uses it, that one becomes the newest and the pinned id is ignored
+#   (also while a new session is not saved yet);
 # - other panes are matched on agent, directory and title, and only to the
 #   most recent such session (the one being written to), so older sessions
 #   with the same title are not taken for running ones.
@@ -1121,7 +1165,8 @@ load_conversations() {
     local only=${1-}
     load_agent_panes
     CONV_LINES=()
-    local lines=() line agent id cwd stamp branch title pane i dir
+    local lines=() line agent id cwd stamp branch title pane i dir scope
+    local line_agent line_id line_cwd
     local -A newest=() cwd_of=() claimed=()
     while IFS= read -r line; do
         [[ -z $line ]] && continue
@@ -1132,13 +1177,40 @@ load_conversations() {
         [[ -n ${newest[$agent$SEP$cwd]-} ]] || newest[$agent$SEP$cwd]=$id
     done < <(list_sessions "$only")
 
+    # Pins before validation: pane per agent<SEP>id.
+    local -A pinned_by=()
+    for i in "${!PANE_IDS[@]}"; do
+        [[ -n ${PANE_SESSION_IDS[i]} ]] && pinned_by[${PANE_AGENTS[i]}$SEP${PANE_SESSION_IDS[i]}]=${PANE_IDS[i]}
+    done
+
     for i in "${!PANE_IDS[@]}"; do
         id=${PANE_SESSION_IDS[i]}
         agent=${PANE_AGENTS[i]}
         [[ -z $id ]] && continue
         [[ -n $only && $agent != "$only" ]] && continue
         dir=${cwd_of[$agent$SEP$id]-}
-        if [[ -z $dir || ${newest[$agent$SEP$dir]-} != "$id" ]]; then
+        if [[ -z $dir ]]; then
+            PANE_SESSION_IDS[i]=""
+        elif history_supports scope "$agent"; then
+            # The agent can switch to sessions of other directories of the
+            # same scope: the pin holds while no session of that scope was
+            # used after it, except sessions other panes are pinned to (e.g.
+            # an agent in each worktree of a repository). Limit: a pane that
+            # switches to a session another pane is pinned to keeps its pin.
+            session_scope "$agent" "$dir"
+            scope=$REPLY
+            for line in "${lines[@]}"; do
+                IFS="$SEP" read -r line_agent line_id line_cwd _ <<<"$line"
+                [[ $line_agent == "$agent" ]] || continue
+                [[ $line_id == "$id" ]] && break
+                [[ -n ${pinned_by[$agent$SEP$line_id]-} ]] && continue
+                session_scope "$agent" "$line_cwd"
+                if [[ $REPLY == "$scope" ]]; then
+                    PANE_SESSION_IDS[i]=""
+                    break
+                fi
+            done
+        elif [[ ${newest[$agent$SEP$dir]-} != "$id" ]]; then
             PANE_SESSION_IDS[i]=""
         fi
     done
