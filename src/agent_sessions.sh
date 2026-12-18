@@ -42,6 +42,10 @@ SEP=$'\x1f'
 #                            the native rename only when the input is empty
 #                            (default: "❯" for claude, none otherwise)
 #   @agent_<id>_icon         short marker shown in the list (default: the id)
+#   @agent_<id>_history      backend of the saved sessions (resume, search,
+#                            delete): "claude" or "opencode" (default: the id
+#                            for claude and opencode, none otherwise; see
+#                            "Saved sessions" below)
 #
 # Options set to '' are kept empty, e.g. to disable the claude defaults.
 # ---------------------------------------------------------------------------
@@ -119,16 +123,24 @@ shell_quote() {
 }
 
 # Command typed in a new window to start an agent, with its session name
-# when the agent has a flag for it.
+# when the agent has a flag for it. With a session id (see start_agent) the
+# agent opens that session, and the pane option recording it is cleared when
+# the agent exits.
 launch_command() {
     local agent=$1
     local name=$2
+    local session_id=${3-}
     local command flag
-    command=$(agent_cmd "$agent")
+    if [[ -n $session_id ]]; then
+        command=$(history_call resume_cmd "$agent" "$session_id")
+    else
+        command=$(agent_cmd "$agent")
+    fi
     flag=$(agent_name_flag "$agent")
     if [[ -n $name && -n $flag ]]; then
         command="$command $flag $(shell_quote "$name")"
     fi
+    [[ -n $session_id ]] && command="$command; tmux set-option -p -u @agent_session_id"
     printf '%s\n' "$command"
 }
 
@@ -257,9 +269,9 @@ list_entries() {
     printf '%s\t%s\n' "$ACTION_NEW_PROJECT" "+ New agent session in a workspace project (ctrl-n)"
     printf '%s\t%s\n' "$ACTION_NEW_WORKTREE" "+ New agent session in a git worktree (ctrl-w)"
     printf '%s\t%s\n' "$ACTION_STUDY" "+ New agent session on a whole workspace or group (ctrl-s)"
-    if has_agent claude; then
-        printf '%s\t%s\n' "$ACTION_RESUME" "+ Resume a Claude conversation in a project (ctrl-o)"
-        printf '%s\t%s\n' "$ACTION_HISTORY" "+ Search all past Claude conversations (ctrl-f)"
+    if [[ -n $(history_agents) ]]; then
+        printf '%s\t%s\n' "$ACTION_RESUME" "+ Resume an agent session in a project (ctrl-o)"
+        printf '%s\t%s\n' "$ACTION_HISTORY" "+ Search all past agent conversations (ctrl-f)"
     fi
 }
 
@@ -283,17 +295,20 @@ preview() {
         echo "tree, useful to study a ticket that spans several projects."
         ;;
     "$ACTION_RESUME")
-        echo "Select a workspace project (and one of its worktrees, if it has"
-        echo "more than one) and start a new window there running:"
-        echo "$(agent_cmd claude) --resume"
+        echo "Pick an agent (when several have saved sessions) and a workspace"
+        echo "project, then:"
         echo
-        echo "Claude then shows its own picker with the conversations of that"
-        echo "directory."
+        echo "- Claude Code: select one of its worktrees, if it has more than"
+        echo "  one, and start \"$(agent_cmd claude) --resume\" there: Claude then"
+        echo "  shows its own picker with the conversations of that directory."
+        echo "- OpenCode: select one of the sessions of the project (shared by"
+        echo "  all its worktrees) and resume it in the worktree it was started in."
         ;;
     "$ACTION_HISTORY")
-        echo "Search every Claude Code conversation saved on this machine and"
-        echo "resume the selected one in its original directory, inside the"
-        echo "tmux session of its project (or jump to it if it is running)."
+        echo "Search the conversations saved by every agent with saved sessions"
+        echo "(Claude Code: all on this machine, OpenCode: all its projects) and"
+        echo "resume the selected one in its original directory, inside the tmux"
+        echo "session of its project (or jump to it if it is running)."
         ;;
     %*)
         # Drop the trailing empty lines of the screen so follow mode shows
@@ -347,6 +362,13 @@ rename_session() {
     tmux rename-window -t "$pane_id" \
         "$(labelled_window_name "$(tmux display-message -p -t "$pane_id" '#{window_name}')" "$new_label")"
 
+    # Agent-native rename through its session backend (e.g. OpenCode's API),
+    # which does not interfere with what the agent is doing.
+    if [[ -n $agent ]] && history_supports rename "$agent"; then
+        rename_saved_session "$pane_id" "$agent" "$new_label"
+        return 0
+    fi
+
     # Agent-native rename, only for agents that have one. Checked right
     # before sending (the user may have taken a while to type the name): not
     # while the agent is working, and not over a draft in its input line, so
@@ -374,12 +396,15 @@ rename_session() {
 # New sessions
 # ---------------------------------------------------------------------------
 
-# Agent to start: the only configured one, or picked with fzf.
+# Agent to start: the only configured one (or the only one of the given
+# ids), or picked with fzf.
 select_agent() {
-    local ids=() id
-    while IFS= read -r id; do
-        ids+=("$id")
-    done < <(agent_ids)
+    local ids=("$@") id
+    if (($# == 0)); then
+        while IFS= read -r id; do
+            ids+=("$id")
+        done < <(agent_ids)
+    fi
     ((${#ids[@]} == 0)) && return 1
     if ((${#ids[@]} == 1)); then
         echo "${ids[0]}"
@@ -401,8 +426,9 @@ ask_session_name() {
 }
 
 # Start an agent in a project session (see tmux_open_session_with_command),
-# with an optional session name: passed to the agent when it has a name flag,
-# and used for the window name and the pane option @agent_label.
+# with an optional session name: passed to the agent when it has a name flag
+# (or given to the session created up front, see new_saved_session), and
+# used for the window name and the pane option @agent_label.
 start_agent() {
     local session_name=$1
     local session_root=$2
@@ -410,12 +436,14 @@ start_agent() {
     local window_name=$4
     local agent=$5
     local name=$6
-    local pane_id
+    local pane_id session_id
     [[ -n $name ]] && window_name=$(labelled_window_name "$window_name" "$name")
+    session_id=$(new_saved_session "$agent" "$path" "$name")
     pane_id=$(tmux_open_session_with_command "$session_name" "$session_root" "$path" \
-        "$window_name" "$(launch_command "$agent" "$name")") || return 1
+        "$window_name" "$(launch_command "$agent" "$name" "$session_id")") || return 1
     tmux set-option -p -t "$pane_id" @agent_name "$agent"
     [[ -n $name ]] && tmux set-option -p -t "$pane_id" @agent_label "$name"
+    [[ -n $session_id ]] && tmux set-option -p -t "$pane_id" @agent_session_id "$session_id"
     switch_to_pane "$pane_id"
 }
 
@@ -494,8 +522,12 @@ new_worktree_session() {
     if [[ $worktree_path == "$ACTION_CREATE_WORKTREE" ]]; then
         tmux_open_session "$session_name" "$repo_path"
         cd "$repo_path" || return 1
+        # The worktree path is known only once it is created: the session
+        # gets its name then (new_saved_session would create it elsewhere).
+        local session_id=""
+        history_supports new_id "$agent" && session_id=$(history_call new_id "$agent")
         worktree_window_session=$session_name
-        worktree_window_command=$(launch_command "$agent" "$name")
+        worktree_window_command=$(launch_command "$agent" "$name" "$session_id")
         worktree_window_pane=""
         worktree_existing_path=""
         local status
@@ -510,6 +542,11 @@ new_worktree_session() {
         ((status == 0)) || return 1
         if [[ -n $worktree_window_pane ]]; then
             tmux set-option -p -t "$worktree_window_pane" @agent_name "$agent"
+            if [[ -n $session_id ]]; then
+                tmux set-option -p -t "$worktree_window_pane" @agent_session_id "$session_id"
+                [[ -n $name && -n ${new_worktree_path-} ]] &&
+                    history_call rename "$agent" "$session_id" "$new_worktree_path" "$name"
+            fi
             if [[ -n $name ]]; then
                 tmux set-option -p -t "$worktree_window_pane" @agent_label "$name"
                 tmux rename-window -t "$worktree_window_pane" "$(labelled_window_name \
@@ -538,33 +575,101 @@ study_session() {
 }
 
 # ---------------------------------------------------------------------------
-# Claude Code only: resume, and search of the saved conversations
+# Saved sessions: resume, search, delete
+#
+# An agent gets these features through a session backend, chosen with
+# @agent_<id>_history: a set of functions named <backend>_<operation>, each
+# called with the agent id first.
+#
+#   has_history               true when the saved sessions can be read
+#   list_sessions             one record per saved session, in any order:
+#                             agent<SEP>id<SEP>cwd<SEP>last timestamp (UTC,
+#                             ISO 8601)<SEP>git branch<SEP>title
+#   preview <id>              last messages, as plain text
+#   resume_cmd <id>           command resuming a session (run in its cwd)
+#   resume_picker             ctrl-o: resume a session of a workspace project
+#   maybe_live <id> <cwd>     true when the session may be running somewhere
+#                             load_conversations cannot see (delete guard)
+#   delete <id>               delete a session (checks and confirmation are
+#                             done by delete_conversation)
+#
+# Optional:
+#
+#   pane_topic <topic>        topic of a pane title, as it would appear in
+#                             the session title
+#   new_id                    id to start a new session with, so that its
+#                             pane is known to run it from the start
+#   create <id> <dir> <name>  create a named session with that id
+#   rename <id> <dir> <name>  rename a session natively
 # ---------------------------------------------------------------------------
 
-# Open a window in a project (or one of its worktrees) running
-# "claude --resume": Claude Code then shows its own picker with the
-# conversations started in that directory.
-resume_session() {
-    local selected_project path session_name
-    selected_project=$(select_project "$workspace_dir")
-    [ -z "$selected_project" ] && return 1
-    path=$(project_path "$workspace_dir" "$selected_project")
-    session_name=$(project_session_name "$selected_project")
-
-    # Conversations are stored per directory: ask which worktree when the
-    # project has more than one.
-    if git -C "$path" rev-parse --git-dir >/dev/null 2>&1 &&
-        (($(git -C "$path" worktree list --porcelain | grep -c '^worktree ') > 1)); then
-        path=$(select_worktree "$path" "Resume Claude in a worktree of $selected_project") || return 1
-    fi
-
-    local pane_id
-    pane_id=$(tmux_open_session_with_command "$session_name" \
-        "$(project_path "$workspace_dir" "$selected_project")" "$path" \
-        "$(worktree_window_name "$path" claude)" "$(agent_cmd claude) --resume") || return 1
-    tmux set-option -p -t "$pane_id" @agent_name claude
-    switch_to_pane "$pane_id"
+agent_history() {
+    local default=""
+    [[ $1 == "claude" || $1 == "opencode" ]] && default=$1
+    get_tmux_option_allow_empty "@agent_${1}_history" "$default"
 }
+
+# Backend of each agent, "" for none, filled by history_backend.
+declare -A HISTORY_BACKENDS=()
+
+# Set REPLY to the backend of an agent. Fails when it has none (or an
+# unknown one), or its saved sessions cannot be read.
+history_backend() {
+    local agent=$1 backend
+    if [[ -z ${HISTORY_BACKENDS[$agent]+set} ]]; then
+        backend=$(agent_history "$agent")
+        if [[ $backend == "claude" || $backend == "opencode" ]] && "${backend}_has_history" "$agent"; then
+            HISTORY_BACKENDS[$agent]=$backend
+        else
+            HISTORY_BACKENDS[$agent]=""
+        fi
+    fi
+    REPLY=${HISTORY_BACKENDS[$agent]}
+    [[ -n $REPLY ]]
+}
+
+# True when the backend of an agent has an operation:
+# history_supports <operation> <agent>
+history_supports() {
+    history_backend "$2" && declare -F "${REPLY}_$1" >/dev/null
+}
+
+# Run an operation of the backend of an agent:
+# history_call <operation> <agent> [arguments...]
+history_call() {
+    local operation=$1 agent=$2 backend
+    history_backend "$agent" || return 1
+    backend=$REPLY
+    declare -F "${backend}_$operation" >/dev/null || return 1
+    "${backend}_$operation" "$agent" "${@:3}"
+}
+
+# The configured agents that have saved sessions, one per line.
+history_agents() {
+    local id
+    while IFS= read -r id; do
+        history_backend "$id" && echo "$id"
+    done < <(agent_ids)
+    return 0
+}
+
+# Id of a new session of an agent started in a directory, when its backend
+# can pick one (empty otherwise). With a name, the session is created with
+# it right away, for agents that have no flag to name a session at launch.
+new_saved_session() {
+    local agent=$1
+    local dir=$2
+    local name=$3
+    local session_id
+    history_supports new_id "$agent" || return 0
+    session_id=$(history_call new_id "$agent") || return 0
+    [[ -n $name ]] && history_call create "$agent" "$session_id" "$dir" "$name"
+    echo "$session_id"
+}
+
+# ---------------------------------------------------------------------------
+# Claude Code backend
+# ---------------------------------------------------------------------------
 
 # Directory where Claude Code stores the conversations, one *.jsonl file
 # per conversation (named after its session id) in a directory per project.
@@ -626,126 +731,29 @@ list_conversations() {
     ' "${files[@]}" | LC_ALL=C sort -t "$SEP" -k3,3r
 }
 
-# Running Claude panes into the CLAUDE_PANE_* arrays: id, directory, title
-# without its status glyph, @agent_label and @agent_session_id (set when
-# this script resumes a conversation).
-load_claude_panes() {
-    CLAUDE_PANE_IDS=()
-    CLAUDE_PANE_PATHS=()
-    CLAUDE_PANE_TOPICS=()
-    CLAUDE_PANE_LABELS=()
-    CLAUDE_PANE_SESSION_IDS=()
-    local id agent location title label path session_id glyph topic
-    while IFS="$SEP" read -r id agent location title label path session_id; do
-        [[ $agent == "claude" ]] || continue
-        IFS="$SEP" read -r glyph topic <<<"$(split_title "$title")"
-        CLAUDE_PANE_IDS+=("$id")
-        CLAUDE_PANE_PATHS+=("$path")
-        CLAUDE_PANE_TOPICS+=("$topic")
-        CLAUDE_PANE_LABELS+=("$label")
-        CLAUDE_PANE_SESSION_IDS+=("$session_id")
-    done < <(list_agent_panes)
-}
-
-# Fill CONV_LINES with the list_conversations records plus a sixth field,
-# the pane running the conversation, if any, and the CLAUDE_PANE_* arrays.
-# tmux does not know which conversation a pane runs:
-# - a pane resumed by this script carries the session id and is matched on
-#   it, but only while that transcript is the most recently written one of
-#   its directory: after /clear or /resume inside that Claude another
-#   transcript becomes the newest and the pinned id is ignored;
-# - other panes are matched on directory and title, and only to the most
-#   recent such conversation (the one being written to), so older
-#   conversations with the same title are not taken for running ones.
-load_conversations() {
-    load_claude_panes
-    CONV_LINES=()
-    local lines=() line file cwd stamp branch title id pane i dir
-    local -A newest=() cwd_of=() claimed=()
-    while IFS= read -r line; do
-        lines+=("$line")
-        IFS="$SEP" read -r file cwd _ <<<"$line"
-        id=${file##*/}
-        id=${id%.jsonl}
-        cwd_of[$id]=$cwd
-        # Records are sorted newest first.
-        [[ -n ${newest[$cwd]-} ]] || newest[$cwd]=$id
-    done < <(list_conversations)
-
-    for i in "${!CLAUDE_PANE_IDS[@]}"; do
-        id=${CLAUDE_PANE_SESSION_IDS[i]}
-        [[ -z $id ]] && continue
-        dir=${cwd_of[$id]-}
-        if [[ -z $dir || ${newest[$dir]-} != "$id" ]]; then
-            CLAUDE_PANE_SESSION_IDS[i]=""
-        fi
-    done
-
-    for line in "${lines[@]}"; do
-        IFS="$SEP" read -r file cwd stamp branch title <<<"$line"
-        id=${file##*/}
-        id=${id%.jsonl}
-        pane=""
-        for i in "${!CLAUDE_PANE_IDS[@]}"; do
-            if [[ ${CLAUDE_PANE_SESSION_IDS[i]} == "$id" ]]; then
-                pane=${CLAUDE_PANE_IDS[i]}
-                break
-            fi
-        done
-        if [[ -z $pane ]]; then
-            for i in "${!CLAUDE_PANE_IDS[@]}"; do
-                [[ -n ${CLAUDE_PANE_SESSION_IDS[i]} || -n ${claimed[${CLAUDE_PANE_IDS[i]}]-} ]] && continue
-                if [[ ${CLAUDE_PANE_PATHS[i]} == "$cwd" &&
-                    (${CLAUDE_PANE_TOPICS[i]} == "$title" || ${CLAUDE_PANE_LABELS[i]} == "$title") ]]; then
-                    pane=${CLAUDE_PANE_IDS[i]}
-                    break
-                fi
-            done
-        fi
-        [[ -n $pane ]] && claimed[$pane]=1
-        CONV_LINES+=("$line$SEP$pane")
-    done
-}
-
-conversation_records() {
-    load_conversations
-    ((${#CONV_LINES[@]} > 0)) && printf '%s\n' "${CONV_LINES[@]}"
+# Always available, as before backends existed: "claude --resume" works
+# without saved conversations, and the search then says there are none.
+claude_has_history() {
     return 0
 }
 
-# The conversation_records record of one conversation file.
-conversation_record() {
-    local file=$1
-    conversation_records | awk -F "$SEP" -v f="$file" '$1 == f { print; exit }'
+claude_list_sessions() {
+    list_conversations | awk -F "$SEP" -v OFS="$SEP" -v agent="$1" '{
+        n = split($1, parts, "/"); id = parts[n]; sub(/\.jsonl$/, "", id)
+        $1 = id
+        print agent, $0
+    }'
 }
 
-# "file<TAB>cwd<TAB>display" for each saved conversation.
-conversation_entries() {
-    local line file cwd stamp branch title pane marker when
-    local records=() titles=()
-    while IFS= read -r line; do
-        IFS="$SEP" read -r file cwd stamp branch title pane <<<"$line"
-        ((${#title} > 60)) && title="${title:0:57}..."
-        records+=("$line")
-        titles+=("$title")
-    done < <(conversation_records)
-
-    local title_width=0
-    for title in "${titles[@]}"; do
-        ((${#title} > title_width)) && title_width=${#title}
+# Transcript of a conversation. Only session ids are accepted, so the path
+# cannot point outside the projects directory.
+claude_file() {
+    local id=$1 file
+    [[ $id =~ ^[0-9a-fA-F-]+$ ]] || return 1
+    for file in "$(claude_projects_dir)"/*/"$id".jsonl; do
+        [ -f "$file" ] && echo "$file" && return 0
     done
-
-    local i padded
-    for i in "${!records[@]}"; do
-        IFS="$SEP" read -r file cwd stamp branch title pane <<<"${records[$i]}"
-        marker=" "
-        [[ -n $pane ]] && marker="●"
-        when=${stamp:0:16}
-        # Padded in place: a subshell per conversation is slow with many.
-        printf -v padded '%s%*s' "${titles[$i]}" $((title_width - ${#titles[$i]})) ''
-        printf '%s\t%s\t%s %s  %s  %s%s\n' "$file" "$cwd" "$marker" "${when/T/ }" \
-            "$padded" "${cwd/#"$HOME"/\~}" "${branch:+  [$branch]}"
-    done
+    return 1
 }
 
 # Last messages of a saved conversation, as plain text.
@@ -775,44 +783,39 @@ preview_conversation() {
         }' | tail -n 80
 }
 
-# Resume a saved conversation in its directory, inside the tmux session it
-# belongs to; jump to it instead when it is already running.
-resume_conversation() {
-    local file=$1
-    local id cwd pane_id
-    id=$(basename "$file" .jsonl)
-    IFS="$SEP" read -r _ cwd _ _ _ pane_id <<<"$(conversation_record "$file")"
-    if [[ -n $pane_id ]]; then
-        switch_to_pane "$pane_id"
-        return
+claude_preview() {
+    local file
+    file=$(claude_file "$2") || return 0
+    preview_conversation "$file"
+}
+
+claude_resume_cmd() {
+    printf '%s --resume %s\n' "$(agent_cmd "$1")" "$2"
+}
+
+# Open a window in a project (or one of its worktrees) running
+# "claude --resume": Claude Code then shows its own picker with the
+# conversations started in that directory.
+claude_resume_picker() {
+    local agent=$1
+    local selected_project path session_name
+    selected_project=$(select_project "$workspace_dir")
+    [ -z "$selected_project" ] && return 1
+    path=$(project_path "$workspace_dir" "$selected_project")
+    session_name=$(project_session_name "$selected_project")
+
+    # Conversations are stored per directory: ask which worktree when the
+    # project has more than one.
+    if git -C "$path" rev-parse --git-dir >/dev/null 2>&1 &&
+        (($(git -C "$path" worktree list --porcelain | grep -c '^worktree ') > 1)); then
+        path=$(select_worktree "$path" "Resume $agent in a worktree of $selected_project") || return 1
     fi
-    if [ ! -d "$cwd" ]; then
-        echo "The directory of this conversation does not exist anymore:"
-        echo "$cwd"
-        read -rsn1 -p "Press any key to continue"
-        return 1
-    fi
 
-    local session_name session_root
-    {
-        read -r session_name
-        read -r session_root
-    } < <(session_for_path "$workspace_dir" "$cwd")
-    [ -d "$session_root" ] || session_root=$cwd
-
-    # Name the window after the worktree also when the conversation was
-    # started in a subdirectory of it.
-    local repo_root
-    repo_root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || repo_root=$cwd
-
-    # Record the conversation in the pane so it is recognised exactly while
-    # running; the option is cleared when Claude exits, so that a later
-    # Claude started in the same pane is not taken for this conversation.
-    pane_id=$(tmux_open_session_with_command "$session_name" "$session_root" "$cwd" \
-        "$(worktree_window_name "$repo_root" claude)" \
-        "$(agent_cmd claude) --resume $id; tmux set-option -p -u @agent_session_id") || return 1
-    tmux set-option -p -t "$pane_id" @agent_name claude
-    tmux set-option -p -t "$pane_id" @agent_session_id "$id"
+    local pane_id
+    pane_id=$(tmux_open_session_with_command "$session_name" \
+        "$(project_path "$workspace_dir" "$selected_project")" "$path" \
+        "$(worktree_window_name "$path" "$agent")" "$(agent_cmd "$agent") --resume") || return 1
+    tmux set-option -p -t "$pane_id" @agent_name "$agent"
     switch_to_pane "$pane_id"
 }
 
@@ -852,108 +855,550 @@ running_claude_sessions() {
     return 0
 }
 
-# Delete a saved conversation: its transcript plus the data Claude Code keeps
-# under the same session id (subagent transcripts and tool results, file
-# history used to rewind edits, session environment). Asks for confirmation
-# and refuses running conversations. Claude Code has no command for this.
-delete_conversation() {
-    local file=$1
-    local projects_dir id
-    # fzf's execute leaves the previous output on the terminal.
-    printf '\033[H\033[2J'
-    projects_dir=$(claude_projects_dir)
-    id=$(basename "$file" .jsonl)
-    # Only act on a conversation file of the projects directory, named after
-    # a session id, so the paths built below cannot point anywhere else.
-    if [[ $(dirname "$(dirname "$file")") != "$projects_dir" || ! $id =~ ^[0-9a-fA-F-]+$ || ! -f $file ]]; then
-        echo "Not a Claude conversation: $file"
-        read -rsn1 -p "Press any key to continue"
-        return 1
-    fi
-
-    local line cwd="" stamp title pane i live="" sessions session session_pane
-    load_conversations
-    for line in "${CONV_LINES[@]}"; do
-        [[ ${line%%"$SEP"*} == "$file" ]] || continue
-        IFS="$SEP" read -r _ cwd stamp _ title pane <<<"$line"
-        break
-    done
-    # Refuse files list_conversations could not read (no cwd yet, or gone
-    # since fzf listed them): nothing can be said about them.
-    if [[ -z $cwd ]]; then
-        echo "Cannot read this conversation (no working directory recorded yet): $file"
-        read -rsn1 -p "Press any key to continue"
-        return 1
-    fi
-    # Live: matched to a running pane, or run by a Claude process, anywhere,
-    # that reports this session id. A Claude pane with no such process (or
-    # all of them, without that information) may run any conversation of
-    # its directory it is not known to run another one (its title may not
-    # match yet), so those conversations are refused too.
-    [[ -n $pane ]] && live=1
+# Run by a Claude process, anywhere, that reports this session id. A Claude
+# pane with no such process (or all of them, without that information) may
+# run any conversation of its directory it is not known to run another one
+# (its title may not match yet), so those conversations count as live too.
+claude_maybe_live() {
+    local agent=$1 id=$2 cwd=$3
+    local sessions session session_pane i
     local -A covered=()
     if sessions=$(running_claude_sessions); then
         while IFS="$SEP" read -r session session_pane; do
-            [[ $session == "$id" ]] && live=1
+            [[ -n $session && $session == "$id" ]] && return 0
             [[ -n $session_pane ]] && covered[$session_pane]=1
         done <<<"$sessions"
     fi
-    for i in "${!CLAUDE_PANE_IDS[@]}"; do
-        [[ ${CLAUDE_PANE_PATHS[i]} == "$cwd" && -z ${CLAUDE_PANE_SESSION_IDS[i]} &&
-            -z ${covered[${CLAUDE_PANE_IDS[i]}]-} ]] && live=1
+    for i in "${!PANE_IDS[@]}"; do
+        [[ ${PANE_AGENTS[i]} == "$agent" && ${PANE_PATHS[i]} == "$cwd" &&
+            -z ${PANE_SESSION_IDS[i]} && -z ${covered[${PANE_IDS[i]}]-} ]] && return 0
     done
-    if [[ -n $live ]]; then
-        echo "\"$title\" may be live: a Claude session is running in ${cwd/#"$HOME"/\~}."
-        echo "Live conversations cannot be deleted: close that session first."
-        read -rsn1 -p "Press any key to continue"
-        return 1
-    fi
+    return 1
+}
 
-    echo "Title:     $title"
-    echo "Directory: ${cwd/#"$HOME"/\~}"
-    stamp=${stamp:0:16}
-    echo "Last used: ${stamp/T/ }"
-    echo
-    local answer
-    read -rp "Delete this conversation? It cannot be resumed afterwards [y/N] " answer
-    [[ $answer == "y" ]] || return 0
-
-    local config_dir=${projects_dir%/projects}
+# Delete a conversation: its transcript plus the data Claude Code keeps
+# under the same session id (subagent transcripts and tool results, file
+# history used to rewind edits, session environment). Claude Code has no
+# command for this.
+claude_delete() {
+    local id=$2 file config_dir
+    file=$(claude_file "$id") || return 1
+    config_dir=$(dirname "$(claude_projects_dir)")
     rm -rf -- "$file" "${file%.jsonl}" "$config_dir/file-history/$id" "$config_dir/session-env/$id"
 }
 
-history_session() {
-    local self_quoted entries selection
-    self_quoted=$(printf '%q' "$self")
-    entries=$(conversation_entries)
-    if [[ -z $entries ]]; then
-        echo "No saved Claude conversations found in $(claude_projects_dir)"
+# ---------------------------------------------------------------------------
+# OpenCode backend
+#
+# OpenCode keeps its sessions in its background service, reached through
+# its CLI: "opencode session" for export and delete, "opencode api" (the
+# service's HTTP API) for what the CLI cannot do: list the sessions of every
+# project (the CLI lists one project), create a session with a chosen id and
+# title, rename a session, list the sessions running a turn. The JSON is
+# read with jq. The program is the first word of @agent_<id>_cmd.
+# ---------------------------------------------------------------------------
+
+opencode_bin() {
+    local bin
+    read -r bin _ <<<"$(agent_cmd "$1")"
+    printf '%s\n' "$bin"
+}
+
+opencode_has_history() {
+    command -v "$(opencode_bin "$1")" >/dev/null 2>&1 && command -v jq >/dev/null 2>&1
+}
+
+# Session ids are "ses_..."; anything else is refused before reaching the
+# CLI (e.g. an id starting with "-" taken for an option).
+opencode_valid_id() {
+    [[ $1 =~ ^ses[0-9A-Za-z_]+$ ]]
+}
+
+# Top-level sessions of every project (child sessions belong to subagents).
+opencode_list_sessions() {
+    "$(opencode_bin "$1")" api session.list --param parentID=null --param limit=1000 2>/dev/null |
+        jq -r --arg agent "$1" --arg sep "$SEP" '
+            def clean: gsub("[\\t\\n\\r\u001f]"; " ");
+            .data[]? | select((.location.directory // "") != "")
+            | [$agent, .id, (.location.directory | clean),
+               ((.time.updated // .time.created // 0) / 1000 | floor
+                | strftime("%Y-%m-%dT%H:%M:%S.000Z")),
+               "",
+               ((.title // "") | clean | if . == "" then "(untitled)" else . end)]
+            | join($sep)' 2>/dev/null
+}
+
+opencode_preview() {
+    opencode_valid_id "$2" || return 0
+    echo "Session $2"
+    echo
+    "$(opencode_bin "$1")" session export "$2" 2>/dev/null | jq -r '
+        .messages[]?
+        | if .type == "user" then "\u001b[1m> " + (.text // "") + "\u001b[0m\n"
+          elif .type == "assistant" then (.content[]? | select(.type == "text") | .text + "\n")
+          else empty end' 2>/dev/null | tail -n 80
+}
+
+# "opencode -s <id>" works in the directory the session was started in,
+# wherever it is run; resume_conversation runs it there anyway, so that the
+# pane and its window match the session.
+opencode_resume_cmd() {
+    printf '%s -s %s\n' "$(agent_cmd "$1")" "$2"
+}
+
+# A session id in OpenCode's format: "ses_", 12 hex digits of the creation
+# time in ms (inverted, so newer sessions sort first) and 14 random base62
+# characters. "opencode -s <id>" creates the session when it does not exist.
+opencode_new_id() {
+    local now=${EPOCHREALTIME-} ms suffix="" i
+    local chars=0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz
+    if [[ -n $now ]]; then
+        now=${now/[.,]/}
+        ms=$((10#$now / 1000))
+    else
+        ms=$(($(date +%s) * 1000))
+    fi
+    for ((i = 0; i < 14; i++)); do
+        suffix+=${chars:RANDOM % 62:1}
+    done
+    printf 'ses_%012x%s\n' $((~(ms * 4096) & 0xffffffffffff)) "$suffix"
+}
+
+# Create a session with a chosen id and title; does nothing when a session
+# with that id exists already.
+opencode_create() {
+    local body
+    opencode_valid_id "$2" || return 1
+    body=$(jq -cn --arg id "$2" --arg dir "$3" --arg title "$4" \
+        '{id: $id, title: $title, location: {directory: $dir}}') || return 1
+    "$(opencode_bin "$1")" api session.create -d "$body" >/dev/null 2>&1
+}
+
+# Rename a session, creating it first when its pane has not saved it yet
+# (a new session is saved with its first message).
+opencode_rename() {
+    local body
+    opencode_create "$@" || return 1
+    body=$(jq -cn --arg title "$4" '{title: $title}') || return 1
+    "$(opencode_bin "$1")" api session.update --param sessionID="$2" -d "$body" >/dev/null 2>&1
+}
+
+# Pane title: "OC | <session title>", "OpenCode" before a session is open.
+opencode_pane_topic() {
+    local topic=$2
+    [[ $topic == "OpenCode" ]] && topic=""
+    printf '%s\n' "${topic#OC | }"
+}
+
+# Git common directory and origin URL of a directory, on two lines; fails
+# outside a repository.
+repo_identity() {
+    local common
+    common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+    echo "$common"
+    git -C "$1" config --get remote.origin.url 2>/dev/null
+    return 0
+}
+
+# Running a turn (in any client), or possibly open in an OpenCode pane of
+# the session's directory or of the same repository: the TUI lists (and can
+# switch to) the sessions of the whole project, which spans all the
+# worktrees of a repository, so a pane pinned to another session may run
+# this one too. OpenCode's project id is not derived from anything git
+# shows (it is the root commit only for repositories without a remote), so
+# repositories are compared with git: same common directory (a worktree),
+# or same origin URL (a clone, which may share the project). Fails closed:
+# when OpenCode cannot answer, or the session's directory is gone, any
+# OpenCode pane counts.
+opencode_maybe_live() {
+    local agent=$1 id=$2 cwd=$3
+    local bin active i path session_repo="" pane_repo session_common session_origin
+    local pane_common pane_origin
+    bin=$(opencode_bin "$agent")
+    active=$("$bin" api session.active 2>/dev/null) || return 0
+    jq -e '.data | type == "object"' >/dev/null 2>&1 <<<"$active" || return 0
+    jq -e --arg id "$id" '.data | has($id)' >/dev/null 2>&1 <<<"$active" && return 0
+    local gone=""
+    [ -d "$cwd" ] || gone=1
+    [[ -z $gone ]] && session_repo=$(repo_identity "$cwd")
+    {
+        read -r session_common
+        read -r session_origin
+    } <<<"$session_repo"
+    for i in "${!PANE_IDS[@]}"; do
+        [[ ${PANE_AGENTS[i]} == "$agent" ]] || continue
+        [[ -n $gone ]] && return 0
+        path=${PANE_PATHS[i]}
+        [[ $path == "$cwd" ]] && return 0
+        [[ -n $session_common ]] || continue
+        pane_repo=$(repo_identity "$path") || continue
+        {
+            read -r pane_common
+            read -r pane_origin
+        } <<<"$pane_repo"
+        [[ $pane_common == "$session_common" ]] && return 0
+        [[ -n $session_origin && $pane_origin == "$session_origin" ]] && return 0
+    done
+    return 1
+}
+
+opencode_delete() {
+    opencode_valid_id "$2" || return 1
+    "$(opencode_bin "$1")" session delete "$2" >/dev/null
+}
+
+# Pick one of the sessions of a project (shared by all its worktrees) in the
+# conversation list and resume it in the directory it was started in.
+opencode_resume_picker() {
+    local agent=$1
+    local selected_project path ids id filter=""
+    selected_project=$(select_project "$workspace_dir")
+    [ -z "$selected_project" ] && return 1
+    path=$(project_path "$workspace_dir" "$selected_project")
+    ids=$(cd "$path" 2>/dev/null &&
+        "$(opencode_bin "$agent")" session list --format json -n 1000 2>/dev/null |
+        jq -r '.[]?.id' 2>/dev/null)
+    while IFS= read -r id; do
+        [[ -n $id ]] && filter+="$agent$SEP$id "
+    done <<<"$ids"
+    if [[ -z $filter ]]; then
+        pause "No $agent sessions saved in $selected_project."
+        return 1
+    fi
+    CONV_FILTER=$filter CONV_AGENT=$agent history_session "$agent sessions of $selected_project"
+}
+
+# ---------------------------------------------------------------------------
+# Saved sessions, for every agent with a backend
+# ---------------------------------------------------------------------------
+
+# The list_sessions records of the agents with saved sessions (or of one
+# agent), newest first.
+list_sessions() {
+    local only=${1-} agent
+    while IFS= read -r agent; do
+        [[ -z $only || $agent == "$only" ]] && history_call list_sessions "$agent"
+    done < <(history_agents) | LC_ALL=C sort -t "$SEP" -k4,4r
+}
+
+# The panes running an agent with saved sessions into the PANE_* arrays: id,
+# agent, directory, title without its status glyph (see pane_topic),
+# @agent_label and @agent_session_id (set when this script starts or resumes
+# a session that it knows the id of).
+load_agent_panes() {
+    PANE_IDS=()
+    PANE_AGENTS=()
+    PANE_PATHS=()
+    PANE_TOPICS=()
+    PANE_LABELS=()
+    PANE_SESSION_IDS=()
+    local id agent location title label path session_id glyph topic
+    while IFS="$SEP" read -r id agent location title label path session_id; do
+        history_backend "$agent" || continue
+        IFS="$SEP" read -r glyph topic <<<"$(split_title "$title")"
+        history_supports pane_topic "$agent" && topic=$(history_call pane_topic "$agent" "$topic")
+        PANE_IDS+=("$id")
+        PANE_AGENTS+=("$agent")
+        PANE_PATHS+=("$path")
+        PANE_TOPICS+=("$topic")
+        PANE_LABELS+=("$label")
+        PANE_SESSION_IDS+=("$session_id")
+    done < <(list_agent_panes)
+}
+
+# Fill CONV_LINES with the list_sessions records (of all agents, or of one)
+# plus a seventh field, the pane running the session, if any, and the PANE_*
+# arrays. tmux does not know which session a pane runs:
+# - a pane started or resumed by this script carries the session id and is
+#   matched on it, but only while that session is the most recently used
+#   one of its directory: after the agent switches to another session (e.g.
+#   Claude's /clear or /resume) that one becomes the newest and the pinned
+#   id is ignored (also while a new session is not saved yet);
+# - other panes are matched on agent, directory and title, and only to the
+#   most recent such session (the one being written to), so older sessions
+#   with the same title are not taken for running ones.
+load_conversations() {
+    local only=${1-}
+    load_agent_panes
+    CONV_LINES=()
+    local lines=() line agent id cwd stamp branch title pane i dir
+    local -A newest=() cwd_of=() claimed=()
+    while IFS= read -r line; do
+        [[ -z $line ]] && continue
+        lines+=("$line")
+        IFS="$SEP" read -r agent id cwd _ <<<"$line"
+        cwd_of[$agent$SEP$id]=$cwd
+        # Records are sorted newest first.
+        [[ -n ${newest[$agent$SEP$cwd]-} ]] || newest[$agent$SEP$cwd]=$id
+    done < <(list_sessions "$only")
+
+    for i in "${!PANE_IDS[@]}"; do
+        id=${PANE_SESSION_IDS[i]}
+        agent=${PANE_AGENTS[i]}
+        [[ -z $id ]] && continue
+        [[ -n $only && $agent != "$only" ]] && continue
+        dir=${cwd_of[$agent$SEP$id]-}
+        if [[ -z $dir || ${newest[$agent$SEP$dir]-} != "$id" ]]; then
+            PANE_SESSION_IDS[i]=""
+        fi
+    done
+
+    for line in "${lines[@]}"; do
+        IFS="$SEP" read -r agent id cwd stamp branch title <<<"$line"
+        pane=""
+        for i in "${!PANE_IDS[@]}"; do
+            if [[ ${PANE_AGENTS[i]} == "$agent" && ${PANE_SESSION_IDS[i]} == "$id" ]]; then
+                pane=${PANE_IDS[i]}
+                break
+            fi
+        done
+        if [[ -z $pane ]]; then
+            for i in "${!PANE_IDS[@]}"; do
+                [[ ${PANE_AGENTS[i]} == "$agent" ]] || continue
+                [[ -n ${PANE_SESSION_IDS[i]} || -n ${claimed[${PANE_IDS[i]}]-} ]] && continue
+                if [[ ${PANE_PATHS[i]} == "$cwd" &&
+                    (${PANE_TOPICS[i]} == "$title" || ${PANE_LABELS[i]} == "$title") ]]; then
+                    pane=${PANE_IDS[i]}
+                    break
+                fi
+            done
+        fi
+        [[ -n $pane ]] && claimed[$pane]=1
+        CONV_LINES+=("$line$SEP$pane")
+    done
+}
+
+conversation_records() {
+    load_conversations "${1-}"
+    ((${#CONV_LINES[@]} > 0)) && printf '%s\n' "${CONV_LINES[@]}"
+    return 0
+}
+
+# The conversation_records record of one session.
+conversation_record() {
+    local agent=$1 id=$2
+    conversation_records "$agent" | awk -F "$SEP" -v a="$agent" -v i="$id" \
+        '$1 == a && $2 == i { print; exit }'
+}
+
+# "agent<TAB>id<TAB>display" for each saved session (of the agent CONV_AGENT
+# when set), or only for the "agent<SEP>id" pairs listed in CONV_FILTER
+# (space-separated) when set.
+# The agent icon is shown when the sessions of several agents are listed.
+conversation_entries() {
+    local line agent id cwd stamp branch title pane marker when
+    local records=() titles=() icons=()
+    local -A icon_of=()
+    local filter=" ${CONV_FILTER-} "
+    while IFS= read -r line; do
+        IFS="$SEP" read -r agent id cwd stamp branch title pane <<<"$line"
+        [[ -n ${CONV_FILTER-} && $filter != *" $agent$SEP$id "* ]] && continue
+        ((${#title} > 60)) && title="${title:0:57}..."
+        [[ -n ${icon_of[$agent]-} ]] || icon_of[$agent]=$(agent_icon "$agent")
+        records+=("$line")
+        titles+=("$title")
+        icons+=("${icon_of[$agent]}")
+    done < <(conversation_records "${CONV_AGENT-}")
+
+    local title_width=0 icon_width=0 icon
+    for title in "${titles[@]}"; do
+        ((${#title} > title_width)) && title_width=${#title}
+    done
+    if ((${#icon_of[@]} > 1)); then
+        for icon in "${icons[@]}"; do
+            ((${#icon} > icon_width)) && icon_width=${#icon}
+        done
+    fi
+
+    local i padded icon_column
+    for i in "${!records[@]}"; do
+        IFS="$SEP" read -r agent id cwd stamp branch title pane <<<"${records[$i]}"
+        marker=" "
+        [[ -n $pane ]] && marker="●"
+        when=${stamp:0:16}
+        # Padded in place: a subshell per conversation is slow with many.
+        printf -v padded '%s%*s' "${titles[$i]}" $((title_width - ${#titles[$i]})) ''
+        icon_column=""
+        ((icon_width > 0)) &&
+            printf -v icon_column '%s%*s  ' "${icons[$i]}" $((icon_width - ${#icons[$i]})) ''
+        printf '%s\t%s\t%s %s  %s%s  %s%s\n' "$agent" "$id" "$marker" "${when/T/ }" \
+            "$icon_column" "$padded" "${cwd/#"$HOME"/\~}" "${branch:+  [$branch]}"
+    done
+}
+
+preview_saved_session() {
+    history_call preview "$1" "$2"
+    return 0
+}
+
+# Resume a saved session in its directory, inside the tmux session it
+# belongs to; jump to it instead when it is already running.
+resume_conversation() {
+    local agent=$1
+    local id=$2
+    local cwd pane_id
+    IFS="$SEP" read -r _ _ cwd _ _ _ pane_id <<<"$(conversation_record "$agent" "$id")"
+    if [[ -n $pane_id ]]; then
+        switch_to_pane "$pane_id"
+        return
+    fi
+    if [[ -z $cwd ]]; then
+        pause "This session does not exist anymore."
+        return 1
+    fi
+    if [ ! -d "$cwd" ]; then
+        echo "The directory of this session does not exist anymore:"
+        echo "$cwd"
         read -rsn1 -p "Press any key to continue"
         return 1
     fi
-    selection=$(fzf <<<"$entries" \
+
+    local session_name session_root
+    {
+        read -r session_name
+        read -r session_root
+    } < <(session_for_path "$workspace_dir" "$cwd")
+    [ -d "$session_root" ] || session_root=$cwd
+
+    # Name the window after the worktree also when the session was started
+    # in a subdirectory of it.
+    local repo_root
+    repo_root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || repo_root=$cwd
+
+    # Record the session in the pane so it is recognised exactly while
+    # running; the option is cleared when the agent exits, so that a later
+    # agent started in the same pane is not taken for this session.
+    pane_id=$(tmux_open_session_with_command "$session_name" "$session_root" "$cwd" \
+        "$(worktree_window_name "$repo_root" "$agent")" \
+        "$(history_call resume_cmd "$agent" "$id"); tmux set-option -p -u @agent_session_id") || return 1
+    tmux set-option -p -t "$pane_id" @agent_name "$agent"
+    tmux set-option -p -t "$pane_id" @agent_session_id "$id"
+    switch_to_pane "$pane_id"
+}
+
+# Delete a saved session after confirmation. Running sessions are refused:
+# the ones matched to a pane, and the ones the backend says may be live.
+delete_conversation() {
+    local agent=$1
+    local id=$2
+    # fzf's execute leaves the previous output on the terminal.
+    printf '\033[H\033[2J'
+    if ! history_supports delete "$agent"; then
+        pause "$agent sessions cannot be deleted."
+        return 1
+    fi
+
+    local line line_id cwd="" stamp title pane
+    load_conversations "$agent"
+    for line in "${CONV_LINES[@]}"; do
+        [[ ${line%%"$SEP"*} == "$agent" ]] || continue
+        IFS="$SEP" read -r _ line_id cwd stamp _ title pane <<<"$line"
+        [[ $line_id == "$id" ]] && break
+        cwd=""
+    done
+    # Refuse sessions list_sessions did not return (e.g. no working directory
+    # recorded yet, or gone since fzf listed them): nothing can be said about
+    # them.
+    if [[ -z $cwd ]]; then
+        pause "Cannot read this $agent session (gone, or no working directory recorded yet): $id"
+        return 1
+    fi
+    if [[ -n $pane ]] || history_call maybe_live "$agent" "$id" "$cwd"; then
+        echo "\"$title\" may be live: $agent is running in ${cwd/#"$HOME"/\~} or in its project."
+        echo "Live sessions cannot be deleted: close that session first."
+        read -rsn1 -p "Press any key to continue"
+        return 1
+    fi
+
+    echo "Agent:     $agent"
+    echo "Title:     $title"
+    echo "Directory: ${cwd/#"$HOME"/\~}"
+    stamp=${stamp:0:16}
+    echo "Last used: ${stamp/T/ } UTC"
+    echo
+    local answer
+    read -rp "Delete this session? It cannot be resumed afterwards [y/N] " answer
+    [[ $answer == "y" ]] || return 0
+    history_call delete "$agent" "$id" || pause "$agent could not delete the session."
+}
+
+# Rename the session a pane runs through the backend of its agent: the one
+# it is matched to, or the session id pinned on it when that session is not
+# saved yet (a new session is saved with its first message).
+rename_saved_session() {
+    local pane_id=$1
+    local agent=$2
+    local name=$3
+    local line id="" cwd="" pane pinned record_id record_cwd
+    load_conversations "$agent"
+    for line in "${CONV_LINES[@]}"; do
+        IFS="$SEP" read -r _ record_id record_cwd _ _ _ pane <<<"$line"
+        if [[ $pane == "$pane_id" ]]; then
+            id=$record_id
+            cwd=$record_cwd
+            break
+        fi
+    done
+    if [[ -z $id ]]; then
+        pinned=$(tmux display-message -p -t "$pane_id" '#{@agent_session_id}')
+        if [[ -n $pinned ]] && ! printf '%s\n' "${CONV_LINES[@]}" |
+            awk -F "$SEP" -v i="$pinned" '$2 == i { found = 1 } END { exit !found }'; then
+            id=$pinned
+            cwd=$(tmux display-message -p -t "$pane_id" '#{pane_current_path}')
+        fi
+    fi
+    if [[ -z $id ]]; then
+        pause "The $agent session of this pane is not known: its session was not renamed (pane and window renamed)."
+        return 0
+    fi
+    history_call rename "$agent" "$id" "$cwd" "$name" ||
+        pause "$agent could not rename its session (pane and window renamed)."
+}
+
+# Open a window in a workspace project to resume one of its sessions, with
+# the agent's own picker.
+resume_session() {
+    local agents=() agent
+    mapfile -t agents < <(history_agents)
+    ((${#agents[@]} > 0)) || return 1
+    agent=$(select_agent "${agents[@]}") || return 1
+    history_call resume_picker "$agent"
+}
+
+history_session() {
+    local header=${1:-Conversation}
+    local self_quoted entries selection agent id
+    self_quoted=$(printf '%q' "$self")
+    entries=$(conversation_entries)
+    if [[ -z $entries ]]; then
+        pause "No saved sessions found (agents with saved sessions: $(history_agents | paste -sd ' ' -))."
+        return 1
+    fi
+    # CONV_FILTER and CONV_AGENT are in the environment of the reload too.
+    selection=$(CONV_FILTER=${CONV_FILTER-} CONV_AGENT=${CONV_AGENT-} fzf <<<"$entries" \
         --delimiter=$'\t' --with-nth=3.. --layout=reverse \
         --prompt="Conversation> " \
-        --header="enter: resume in its directory and session (● = running, jump to it)"$'\n'"ctrl-d: delete | esc: back" \
+        --header="$header"$'\n'"enter: resume in its directory and session (● = running, jump to it)"$'\n'"ctrl-d: delete | esc: back" \
         --with-shell='bash -c' \
-        --bind="ctrl-d:execute($self_quoted --delete-conversation {1})+reload($self_quoted --conversation-entries)" \
-        --preview="$self_quoted --preview-conversation {1}" \
+        --bind="ctrl-d:execute($self_quoted --delete-conversation {1} {2})+reload($self_quoted --conversation-entries)" \
+        --preview="$self_quoted --preview-conversation {1} {2}" \
         --preview-window='right,50%,follow,wrap') || return 1
 
-    resume_conversation "${selection%%$'\t'*}"
+    IFS=$'\t' read -r agent id _ <<<"$selection"
+    resume_conversation "$agent" "$id"
 }
 
 # ---------------------------------------------------------------------------
 
 main() {
-    local self_quoted claude_keys=""
+    local self_quoted history_keys=""
     self_quoted=$(printf '%q' "$self")
-    has_agent claude && claude_keys=",ctrl-o,ctrl-f"
+    [[ -n $(history_agents) ]] && history_keys=",ctrl-o,ctrl-f"
     while true; do
         local entries header output status key selection id
         entries=$(list_entries)
         header="enter/double-click: switch | ctrl-r: rename"$'\n'"ctrl-n: new in project | ctrl-w: new in worktree | ctrl-s: study"
-        [[ -n $claude_keys ]] && header+=$'\n'"ctrl-o: resume Claude | ctrl-f: search past Claude conversations"
+        [[ -n $history_keys ]] && header+=$'\n'"ctrl-o: resume | ctrl-f: search past conversations"
         if [[ $(head -n1 <<<"$entries") != %* ]]; then
             header="No agent sessions running"$'\n'"$header"
         fi
@@ -961,7 +1406,7 @@ main() {
         output=$(fzf <<<"$entries" \
             --delimiter=$'\t' --with-nth=2.. --layout=reverse \
             --prompt="Agent> " --header="$header" \
-            --expect="ctrl-r,ctrl-n,ctrl-w,ctrl-s$claude_keys" \
+            --expect="ctrl-r,ctrl-n,ctrl-w,ctrl-s$history_keys" \
             --with-shell='bash -c' \
             --preview="$self_quoted --preview {1}" \
             --preview-window='right,40%,follow' \
@@ -1008,7 +1453,7 @@ case "${1-}" in
     exit 0
     ;;
 --preview-conversation)
-    preview_conversation "${2-}"
+    preview_saved_session "${2-}" "${3-}"
     exit 0
     ;;
 --conversation-entries)
@@ -1016,7 +1461,7 @@ case "${1-}" in
     exit 0
     ;;
 --delete-conversation)
-    delete_conversation "${2-}"
+    delete_conversation "${2-}" "${3-}"
     exit 0
     ;;
 esac

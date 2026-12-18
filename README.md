@@ -109,6 +109,7 @@ For each agent id listed in `@agents`:
 | `@agent_<id>_rename_cmd` | `/rename` for `claude`, none otherwise | Text sent to the agent, followed by the new name, to rename its session natively |
 | `@agent_<id>_prompt_marker` | `❯` for `claude`, none otherwise | Start of the agent's input line: the native rename is sent only when the input is empty |
 | `@agent_<id>_icon` | the id | Short marker shown in the list |
+| `@agent_<id>_history` | `claude` for `claude`, `opencode` for `opencode`, none otherwise | Backend of the saved sessions (`claude` or `opencode`), used to [resume](#resume-a-session-in-a-project), [search, delete](#search-all-past-conversations) and natively rename them; `''` disables those features for the agent |
 
 Set an option to `''` to disable a default (e.g. `set -g @agent_claude_rename_cmd ''`).
 
@@ -136,6 +137,7 @@ Those are the steps:
 The name is stored in the pane option `@agent_label` and shown in the list instead of the title.
 The window is renamed too, keeping the worktree prefix for worktree windows (`wt2:feature` => `wt2:<name>`).
 When the agent has a `rename_cmd` (Claude Code: `/rename`), is not busy and has nothing typed in its input line, its session is renamed as well.
+OpenCode sessions are renamed through OpenCode's API instead, at any time, when the session of the pane is known (see [running sessions](#search-all-past-conversations)).
 
 #### New session in a project
 
@@ -149,6 +151,7 @@ Those are the steps:
 
 The project session is opened (or created) with the same rules used for [open a project](#rocket-projects) and the agent is started there: in the first window when the session is new, otherwise in a new window.
 The session name is passed to the agent with its `name_flag` (e.g. `claude -n '<name>'`) and used for the window name and `@agent_label`.
+OpenCode has no such flag: the session is created with that name through its API and started with `opencode -s <id>` (also without a name, so that the pane is known to run that session).
 
 #### New session in a worktree
 
@@ -179,34 +182,54 @@ A session with the name of the workspace or group is opened (or created) and the
 
 NB: a group is often enough and keeps the agent faster and more focused than a whole workspace. Worktree projects contain the same code once per worktree (`wt1`, `wt2`, …), so you may want to tell the agent to look only at `wt1`.
 
-#### Claude Code only: resume a conversation
+#### Resume a session in a project
 
-Available when `claude` is in `@agents`. Those are the steps:
+Available when an agent of `@agents` has saved sessions (see `@agent_<id>_history`). Those are the steps:
 
 - `prefix`–`a` => open the agent sessions popup
-- Press `ctrl-o` (or select `+ Resume a Claude conversation in a project`)
+- Press `ctrl-o` (or select `+ Resume an agent session in a project`)
+- Select the agent (skipped when only one has saved sessions)
 - Select a project in the workspaces
-- If the project has more than one worktree, select the worktree (Claude Code stores conversations per directory)
+- Claude Code: if the project has more than one worktree, select the worktree (Claude Code stores conversations per directory). Claude is started with `--resume` there and shows its own picker with the conversations of that directory.
+- OpenCode: select one of the sessions of the project, in the same list as [search all past conversations](#search-all-past-conversations). OpenCode shares them across all the worktrees of a repository, and each one is resumed in the worktree it was started in.
 
-The agent is started with `--resume` there, and Claude Code shows its own picker with the conversations of that directory.
+#### Search all past conversations
 
-#### Claude Code only: search all past conversations
-
-Available when `claude` is in `@agents`. Those are the steps:
+Available when an agent of `@agents` has saved sessions. Those are the steps:
 
 - `prefix`–`a` => open the agent sessions popup
-- Press `ctrl-f` (or select `+ Search all past Claude conversations`)
-- Type to fuzzy search across date, title, directory and branch of every conversation saved on this machine (newest first, the preview shows its last messages)
+- Press `ctrl-f` (or select `+ Search all past agent conversations`)
+- Type to fuzzy search across date, agent, title, directory and branch of every saved conversation, newest first (the preview shows its last messages). The agent column is shown when several agents have conversations: type e.g. `opencode` to list only those.
 - `enter` => resume it
-- `ctrl-d` => delete it (asks for confirmation; live conversations cannot be deleted: a warning is shown when a running Claude Code process reports it as its session, or when a Claude pane runs in the conversation's directory without such a record, e.g. with older Claude Code versions)
+- `ctrl-d` => delete it (asks for confirmation; live conversations cannot be deleted, see below)
 
-The conversation is resumed with `--resume <id>` in its original directory, inside the session it belongs to: the project session for a project or worktree (window `wtN:<branch>`), the workspace or group session for a [study](#study-a-whole-workspace-or-group) conversation, otherwise a session named after the directory. Conversations marked with `●` are already running: `enter` jumps to them instead.
+The conversation is resumed in its original directory (Claude Code: `claude --resume <id>`, OpenCode: `opencode -s <id>`), inside the session it belongs to: the project session for a project or worktree (window `wtN:<branch>`), the workspace or group session for a [study](#study-a-whole-workspace-or-group) conversation, otherwise a session named after the directory. Conversations marked with `●` are already running: `enter` jumps to them instead.
+
+Running conversations: a pane started or resumed from the popup records its session id in the pane option `@agent_session_id` (cleared when the agent exits) and is matched on it, as long as that session is the most recently used one of its directory. Other agent panes are matched on directory and title. A conversation is refused for deletion when it is matched to a pane, or when it may be live:
+
+- Claude Code: a running Claude Code process reports it as its session, or a Claude pane runs in the conversation's directory without such a record (e.g. with older Claude Code versions).
+- OpenCode: it is running a turn, or any OpenCode pane runs in the conversation's directory or in any worktree (or clone) of its repository, even one known to run another session: the TUI lists, and can switch to, the sessions of the whole repository. Clones count as the same repository when they have the same `origin` URL. When OpenCode cannot be asked, or the conversation's directory is gone, deleting is refused while any OpenCode pane runs.
+
+Times are in UTC.
+
+##### Claude Code
+
+Conversations are read from `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`): all the conversations saved on this machine are listed. The title is the `/rename` name, otherwise the one generated by Claude, otherwise the first prompt.
 
 Deleting removes the conversation file and the data Claude Code keeps under the same session id (subagent transcripts and tool results, `file-history`, `session-env`): it cannot be resumed afterwards.
 
-The title is the `/rename` name, otherwise the one generated by Claude, otherwise the first prompt. Conversations are read from `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`).
-
 NB: this reads Claude Code's internal conversation files, which are not a documented interface, so a Claude Code update could break the list (resuming uses the documented `--resume` option).
+
+##### OpenCode
+
+Requires `jq`. Sessions are read from OpenCode's background service, through `opencode session` (preview, delete) and `opencode api` (list, create, rename): its database is never read directly. The program is the first word of `@agent_opencode_cmd`.
+
+- The top-level sessions of all the projects are listed (subagent sessions are not), including the ones started outside the workspaces.
+- All the worktrees (`wt1`, `wt2`, …) of a repository share one list of sessions: an OpenCode started in `wt1` can open a session of `wt2`, which then works in `wt2`.
+- A new session is saved with its first message: until then, it is not listed. A session named at launch is saved right away, empty until its first message.
+- Deleting runs `opencode session delete`, which also deletes the session's child sessions.
+
+NB: `opencode api` is OpenCode's experimental HTTP API, so an OpenCode update could break the list, launch names or rename (resuming uses the documented `-s` option).
 
 ## :wrench: Configuration
 
