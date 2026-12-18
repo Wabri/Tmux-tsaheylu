@@ -51,7 +51,7 @@ Each worktree is listed with its directory (`wtN`) and branch, `●` when a wind
 | `ctrl-a` (or `+ Add a worktree`) | add a worktree: pick a branch, local or remote (the preview shows its log), or type the name of a new one and press `ctrl-y` (or `enter` when nothing matches) to create it from the current branch |
 | `ctrl-d` | remove the worktree, then close the panes still in it and optionally delete its branch |
 
-A new worktree goes in the first free `wtN` directory next to the current one, gets the templates of the current worktree and opens in a new window. Picking a branch that already has a worktree (`●` in the branch list) goes there instead.
+A new worktree goes in the first free `wtN` directory next to the current one, gets the templates of the current worktree and opens in a new window. The branch list only shows branches without a worktree, so adding always creates a new one (`wt1`, usually on the default branch, is never reused); typing the exact name of a branch that already has a worktree and pressing `ctrl-y` goes there instead.
 
 Removing asks for confirmation, and again before forcing the removal of a worktree with uncommitted changes (they are lost) or deleting a branch that is not fully merged. The current worktree and the main one cannot be removed.
 
@@ -158,7 +158,7 @@ Those are the steps:
 - Press `ctrl-w` (or select `+ New agent session in a git worktree`)
 - Select the agent (skipped when only one is configured)
 - Select a project in the workspaces
-- Select one of its worktrees, or `+ Create a new worktree` to create one as with `ctrl-a` in the [worktrees menu](#rocket-worktrees)
+- Select one of its worktrees, or `+ Create a new worktree` to create one as with `ctrl-a` in the [worktrees menu](#rocket-worktrees): the agent then works in that worktree, on its branch
 - Type a session name, or leave it empty
 
 The agent is started in the worktree, in a window named `wtN:<branch>` (`wtN:<name>` with a session name).

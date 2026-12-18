@@ -9,7 +9,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/helpers.sh"
 # where new worktree windows are opened, default: the current one) and
 # worktree_window_command (command started in new worktree windows).
 # add_new_worktree sets worktree_window_pane to the pane of the window it
-# opened; when the picked branch already has a worktree, add_action returns
+# opened; when the typed branch already has a worktree, add_action returns
 # 2 with its path in worktree_existing_path. The other functions are
 # prefixed with wt_ so they do not clash with the ones of the caller.
 
@@ -125,10 +125,12 @@ wt_remove() {
     return 0
 }
 
-# Branches a worktree can be added for: "branch<TAB>ref<TAB>display", local
-# branches first (most recently committed first), then the remote ones
-# without a local branch. Those with a worktree are marked with it.
+# Branches of the repository: "branch<TAB>ref<TAB>display", local branches
+# first (most recently committed first), then the remote ones without a
+# local branch. Those with a worktree are marked with it, or left out with
+# "available" as argument (the ones a new worktree can be added for).
 wt_branch_entries() {
+    local available=${1-}
     local -A worktree_of=() seen=()
     local path branch ref name
     while IFS=$'\t' read -r path branch; do
@@ -139,6 +141,7 @@ wt_branch_entries() {
         name=${ref#refs/heads/}
         seen[$name]=1
         if [[ -n ${worktree_of[$name]-} ]]; then
+            [[ $available == "available" ]] && continue
             printf '%s\t%s\t● %s  (%s)\n' "$name" "$name" "$name" "${worktree_of[$name]}"
         else
             printf '%s\t%s\t  %s\n' "$name" "$name" "$name"
@@ -155,17 +158,19 @@ wt_branch_entries() {
     done < <(git for-each-ref --sort=-committerdate --format='%(refname)' refs/remotes)
 }
 
-# Pick a branch (or type a new one, created from the current HEAD) and add a
-# worktree for it next to the current one. Returns 0 when it was created,
-# 1 when cancelled or failed, 2 when the branch already has a worktree: its
-# path is then in worktree_existing_path.
+# Pick a branch without a worktree (or type a new one, created from the
+# current HEAD) and add a worktree for it next to the current one: picking
+# from the list always creates a new worktree, never lands in an existing
+# one (e.g. wt1 on the default branch). Returns 0 when it was created, 1
+# when cancelled or failed, 2 when the typed name is a branch that already
+# has a worktree: its path is then in worktree_existing_path.
 add_action() {
     local current output status query key selection branch
     current=$(git branch --show-current)
-    output=$(wt_branch_entries | fzf \
+    output=$(wt_branch_entries available | fzf \
         --delimiter=$'\t' --with-nth=3.. --layout=reverse --ansi \
         --prompt="Branch> " --print-query --expect=ctrl-y \
-        --header="enter: add a worktree for it (● = has one: go there)"$'\n'"type a name + ctrl-y (or enter with no match): new branch from ${current:-HEAD}" \
+        --header="enter: add a new worktree for it (branches already in one are hidden)"$'\n'"type a name + ctrl-y (or enter with no match): new branch from ${current:-HEAD}" \
         --with-shell='bash -c' \
         --preview='git log --oneline --graph --decorate --color=always -n 40 {2}' \
         --preview-window='right,50%') && status=0 || status=$?
