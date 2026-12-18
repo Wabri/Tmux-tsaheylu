@@ -43,16 +43,7 @@ tmux_open_session() {
     # match (e.g. "Org" matching an existing "Org/group/project" session).
     if ! tmux has-session -t "=$project_name" 2>/dev/null; then
         tmux new-session -d -s "$project_name" -c "$project_path"
-        local window_name="main"
-        (
-            cd "$project_path" || exit
-            # Only name the window after the worktree for git repositories
-            # (e.g. not for a workspace or group directory).
-            if [[ $worktree_abilitate == "true" && "$(git rev-parse --show-toplevel 2>/dev/null)" == "$(pwd -P)" ]]; then
-                window_name="wt1:$(git branch --show-current)"
-            fi
-            tmux rename-window -t "=$project_name:" "$window_name"
-        )
+        tmux rename-window -t "=$project_name:" "$(worktree_window_name "$project_path")"
     fi
 
     tmux switch-client -t "=$project_name"
@@ -76,8 +67,6 @@ select_workspace_or_group() {
         done | LC_ALL=C sort
     ) | fzf --prompt="Workspace or group> "
 }
-
-
 
 apply_template() {
     local absolute_template_path=$1
@@ -112,14 +101,17 @@ project_session_name() {
     echo "${selected_project//./_}"
 }
 
-# Window name for a directory: "wtN:<branch>" when it is a worktree and
-# worktrees are enabled, otherwise the given fallback name.
+# Window name for a directory: "wtN:<branch>" when worktrees are enabled
+# and it is the root of a git worktree named wtN, otherwise the given
+# fallback name (e.g. for a plain repository, a workspace or a group).
 worktree_window_name() {
     local path=$1
     local fallback=${2:-main}
-    local base
+    local base toplevel
     base=$(basename "$path")
-    if [[ $worktree_abilitate == "true" && $base =~ ^wt[0-9]+$ ]]; then
+    if [[ $worktree_abilitate == "true" && $base =~ ^wt[0-9]+$ ]] &&
+        toplevel=$(git -C "$path" rev-parse --show-toplevel 2>/dev/null) &&
+        [[ $toplevel == "$(cd "$path" && pwd -P)" ]]; then
         echo "$base:$(git -C "$path" branch --show-current 2>/dev/null)"
     else
         echo "$fallback"
