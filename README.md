@@ -200,6 +200,7 @@ Available when an agent of `@agents` has saved sessions. Those are the steps:
 - `prefix`–`a` => open the agent sessions popup
 - Press `ctrl-f` (or select `+ Search all past agent conversations`)
 - Type to fuzzy search across date, agent, title, directory and branch of every saved conversation, newest first (the preview shows its last messages). The agent column is shown when several agents have conversations: type e.g. `opencode` to list only those.
+- Sessions whose recorded directory no longer exists (e.g. deleted worktrees) are hidden; press `ctrl-t` to show them, marked with `✗` (resuming one is refused with a message, but it can still be deleted). The toggle is remembered between popups in the `@agent_sessions_show_missing` tmux option (default `false`).
 - `enter` => resume it
 - `ctrl-d` => delete it (asks for confirmation; live conversations cannot be deleted, see below)
 
@@ -245,6 +246,7 @@ set -g @bind_worktree_management 'g'                # Change binding of the [wor
 set -g @bind_template_selection 'T'                 # Change binding of the [templates menu](#rocket-templates)
 set -g @bind_agent_sessions 'a'                     # Change binding of [manage AI agent sessions](#rocket-manage-ai-agent-sessions)
 set -g @agents 'claude'                             # Agents managed by the sessions popup (see [agents](#agents))
+set -g @agent_sessions_show_missing 'false'         # Show sessions whose directory no longer exists in the search (ctrl-t toggles it)
 ```
 
 ## :package: Installation
