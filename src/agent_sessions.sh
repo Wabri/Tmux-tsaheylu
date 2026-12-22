@@ -1253,18 +1253,70 @@ conversation_record() {
         '$1 == a && $2 == i { print; exit }'
 }
 
+# Whether the conversation search shows sessions whose recorded directory no
+# longer exists: hidden by default, remembered between popups in the tmux
+# option @agent_sessions_show_missing.
+show_missing_sessions() {
+    [[ $(get_tmux_option "@agent_sessions_show_missing" "false") == "true" ]]
+}
+
+toggle_missing_sessions() {
+    if show_missing_sessions; then
+        tmux set-option -g @agent_sessions_show_missing "false"
+    else
+        tmux set-option -g @agent_sessions_show_missing "true"
+    fi
+}
+
+# Directory existence, checked once per distinct directory: the list is
+# rebuilt on every fzf reload and many sessions share a directory.
+declare -A DIR_EXISTS=()
+dir_exists() {
+    local dir=$1
+    [[ -n $dir ]] || return 1
+    if [[ -z ${DIR_EXISTS["$dir"]+set} ]]; then
+        if [ -d "$dir" ]; then
+            DIR_EXISTS["$dir"]=1
+        else
+            DIR_EXISTS["$dir"]=0
+        fi
+    fi
+    [[ ${DIR_EXISTS["$dir"]} == 1 ]]
+}
+
+# True when there is at least one saved session (respecting CONV_AGENT and
+# CONV_FILTER), even when all of them are hidden for a missing directory.
+has_saved_sessions() {
+    local line agent id
+    local filter=" ${CONV_FILTER-} "
+    while IFS= read -r line; do
+        [[ -z $line ]] && continue
+        IFS="$SEP" read -r agent id _ <<<"$line"
+        [[ -n ${CONV_FILTER-} && $filter != *" $agent$SEP$id "* ]] && continue
+        return 0
+    done < <(conversation_records "${CONV_AGENT-}")
+    return 1
+}
+
 # "agent<TAB>id<TAB>display" for each saved session (of the agent CONV_AGENT
 # when set), or only for the "agent<SEP>id" pairs listed in CONV_FILTER
-# (space-separated) when set.
+# (space-separated) when set. Sessions whose recorded directory no longer
+# exists are hidden unless show_missing_sessions is true, in which case they
+# are marked with ✗.
 # The agent icon is shown when the sessions of several agents are listed.
 conversation_entries() {
     local line agent id cwd stamp branch title pane marker when
     local records=() titles=() icons=()
     local -A icon_of=()
     local filter=" ${CONV_FILTER-} "
+    local show_missing=""
+    show_missing_sessions && show_missing=1
     while IFS= read -r line; do
         IFS="$SEP" read -r agent id cwd stamp branch title pane <<<"$line"
         [[ -n ${CONV_FILTER-} && $filter != *" $agent$SEP$id "* ]] && continue
+        if ! dir_exists "$cwd" && [[ -z $show_missing ]]; then
+            continue
+        fi
         ((${#title} > 60)) && title="${title:0:57}..."
         [[ -n ${icon_of[$agent]-} ]] || icon_of[$agent]=$(agent_icon "$agent")
         records+=("$line")
@@ -1282,19 +1334,21 @@ conversation_entries() {
         done
     fi
 
-    local i padded icon_column
+    local i padded icon_column mark
     for i in "${!records[@]}"; do
         IFS="$SEP" read -r agent id cwd stamp branch title pane <<<"${records[$i]}"
         marker=" "
         [[ -n $pane ]] && marker="●"
+        mark=""
+        dir_exists "$cwd" || mark="✗ "
         when=${stamp:0:16}
         # Padded in place: a subshell per conversation is slow with many.
         printf -v padded '%s%*s' "${titles[$i]}" $((title_width - ${#titles[$i]})) ''
         icon_column=""
         ((icon_width > 0)) &&
             printf -v icon_column '%s%*s  ' "${icons[$i]}" $((icon_width - ${#icons[$i]})) ''
-        printf '%s\t%s\t%s %s  %s%s  %s%s\n' "$agent" "$id" "$marker" "${when/T/ }" \
-            "$icon_column" "$padded" "${cwd/#"$HOME"/\~}" "${branch:+  [$branch]}"
+        printf '%s\t%s\t%s %s  %s%s  %s%s%s\n' "$agent" "$id" "$marker" "${when/T/ }" \
+            "$icon_column" "$padded" "$mark" "${cwd/#"$HOME"/\~}" "${branch:+  [$branch]}"
     done
 }
 
@@ -1442,19 +1496,22 @@ history_session() {
     local self_quoted entries selection agent id
     self_quoted=$(printf '%q' "$self")
     entries=$(conversation_entries)
-    if [[ -z $entries ]]; then
+    # Open the popup even when everything is hidden, so ctrl-t can show it.
+    if [[ -z $entries ]] && ! has_saved_sessions; then
         pause "No saved sessions found (agents with saved sessions: $(history_agents | paste -sd ' ' -))."
         return 1
     fi
     # CONV_FILTER and CONV_AGENT are in the environment of the reload too.
-    selection=$(CONV_FILTER=${CONV_FILTER-} CONV_AGENT=${CONV_AGENT-} fzf <<<"$entries" \
-        --delimiter=$'\t' --with-nth=3.. --layout=reverse \
-        --prompt="Conversation> " \
-        --header="$header"$'\n'"enter: resume in its directory and session (● = running, jump to it)"$'\n'"ctrl-d: delete | esc: back" \
-        --with-shell='bash -c' \
-        --bind="ctrl-d:execute($self_quoted --delete-conversation {1} {2})+reload($self_quoted --conversation-entries)" \
-        --preview="$self_quoted --preview-conversation {1} {2}" \
-        --preview-window='right,50%,follow,wrap') || return 1
+    selection=$( { [[ -n $entries ]] && printf '%s\n' "$entries"; } |
+        CONV_FILTER=${CONV_FILTER-} CONV_AGENT=${CONV_AGENT-} fzf \
+            --delimiter=$'\t' --with-nth=3.. --layout=reverse \
+            --prompt="Conversation> " \
+            --header="$header"$'\n'"enter: resume in its directory and session (● = running, jump to it)"$'\n'"ctrl-t: show/hide missing directories (✗) | ctrl-d: delete | esc: back" \
+            --with-shell='bash -c' \
+            --bind="ctrl-t:execute-silent($self_quoted --toggle-missing)+reload($self_quoted --conversation-entries)" \
+            --bind="ctrl-d:execute($self_quoted --delete-conversation {1} {2})+reload($self_quoted --conversation-entries)" \
+            --preview="$self_quoted --preview-conversation {1} {2}" \
+            --preview-window='right,50%,follow,wrap') || return 1
 
     IFS=$'\t' read -r agent id _ <<<"$selection"
     resume_conversation "$agent" "$id"
@@ -1534,6 +1591,10 @@ case "${1-}" in
     ;;
 --delete-conversation)
     delete_conversation "${2-}" "${3-}"
+    exit 0
+    ;;
+--toggle-missing)
+    toggle_missing_sessions
     exit 0
     ;;
 esac
